@@ -63,6 +63,15 @@ fun GraphScreen(
             )
         }
 
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            Button(onClick = { onImport(false) }, modifier = Modifier.weight(1f)) {
+                Text("Import measurement")
+            }
+            OutlinedButton(onClick = { onImport(true) }, modifier = Modifier.weight(1f)) {
+                Text("Import target")
+            }
+        }
+
         Card {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 ResponseChart(
@@ -77,15 +86,6 @@ fun GraphScreen(
                 }
                 Text("Smoothing", style = MaterialTheme.typography.labelMedium)
                 Slider(value = smoothing, onValueChange = onSmoothingChange, valueRange = 0f..1f)
-            }
-        }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            Button(onClick = { onImport(false) }, modifier = Modifier.weight(1f)) {
-                Text("Import measurement")
-            }
-            OutlinedButton(onClick = { onImport(true) }, modifier = Modifier.weight(1f)) {
-                Text("Import target")
             }
         }
 
