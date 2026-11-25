@@ -64,7 +64,7 @@ import androidx.compose.ui.unit.dp
    .padding(horizontal=if(isFabCollapsed)18.dp else 20.dp),contentAlignment=Alignment.Center) {
    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.Center) {
     Icon(fabIcon,fabLabel,tint=PureWhite,modifier=Modifier.size(22.dp))
-    AnimatedVisibility(!isFabCollapsed,enter=expandHorizontally(motion.spatialDp)+fadeIn(motion.micro),exit=shrinkHorizontally(motion.dismissDp)+fadeOut(motion.micro)) {
+    AnimatedVisibility(!isFabCollapsed,enter=expandHorizontally(spring(dampingRatio=.76f,stiffness=420f))+fadeIn(motion.micro),exit=shrinkHorizontally(spring(dampingRatio=.88f,stiffness=650f))+fadeOut(motion.micro)) {
      Row(verticalAlignment=Alignment.CenterVertically){Spacer(Modifier.width(8.dp));Text(fabLabel,style=MaterialTheme.typography.labelLarge,color=WarmOffWhite,maxLines=1,softWrap=false,overflow=TextOverflow.Ellipsis)}
     }
    }
