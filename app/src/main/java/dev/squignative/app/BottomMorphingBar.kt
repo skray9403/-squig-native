@@ -24,6 +24,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntSize
 
 @Immutable data class MorphNavDestination(val id:String,val label:String,val icon:ImageVector,val contentDescription:String=label)
 
@@ -64,7 +65,7 @@ import androidx.compose.ui.unit.dp
    .padding(horizontal=if(isFabCollapsed)18.dp else 20.dp),contentAlignment=Alignment.Center) {
    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.Center) {
     Icon(fabIcon,fabLabel,tint=PureWhite,modifier=Modifier.size(22.dp))
-    AnimatedVisibility(!isFabCollapsed,enter=expandHorizontally(spring(dampingRatio=0.76f,stiffness=420f))+fadeIn(motion.micro),exit=shrinkHorizontally(spring(dampingRatio=0.88f,stiffness=650f))+fadeOut(motion.micro)) {
+    AnimatedVisibility(!isFabCollapsed,enter=expandHorizontally(spring<IntSize>(dampingRatio=0.76f,stiffness=420f))+fadeIn(motion.micro),exit=shrinkHorizontally(spring<IntSize>(dampingRatio=0.88f,stiffness=650f))+fadeOut(motion.micro)) {
      Row(verticalAlignment=Alignment.CenterVertically){Spacer(Modifier.width(8.dp));Text(fabLabel,style=MaterialTheme.typography.labelLarge,color=WarmOffWhite,maxLines=1,softWrap=false,overflow=TextOverflow.Ellipsis)}
     }
    }
@@ -73,8 +74,8 @@ import androidx.compose.ui.unit.dp
 }
 @Composable private fun MorphNavTabItem(destination:MorphNavDestination,selected:Boolean,onClick:()->Unit,modifier:Modifier=Modifier) {
  val motion=LocalMotionSpec.current
- val bg by animateColorAsState(if(selected)DeepNavy else Color.Transparent,spring(dampingRatio=0.64f,stiffness=320f),label="nav_bg")
- val fg by animateColorAsState(if(selected)PureWhite else MaterialTheme.colorScheme.onSurface,spring(dampingRatio=0.82f,stiffness=900f),label="nav_fg")
+ val bg by animateColorAsState(if(selected)DeepNavy else Color.Transparent,spring<Color>(dampingRatio=0.64f,stiffness=320f),label="nav_bg")
+ val fg by animateColorAsState(if(selected)PureWhite else MaterialTheme.colorScheme.onSurface,spring<Color>(dampingRatio=0.82f,stiffness=900f),label="nav_fg")
  Box(modifier.height(48.dp).clip(CircleShape).background(bg).clickable(onClick=onClick).padding(horizontal=if(selected)14.dp else 10.dp),contentAlignment=Alignment.Center) {
   Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.Center) {
    Icon(destination.icon,destination.contentDescription,tint=fg,modifier=Modifier.size(22.dp))
