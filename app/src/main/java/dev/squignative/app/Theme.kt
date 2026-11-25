@@ -1,5 +1,9 @@
 package dev.squignative.app
 import android.app.Activity
+import android.os.Build
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.spring
@@ -78,7 +82,8 @@ private val ExpressiveTypography = androidx.compose.material3.Typography(
  labelMedium=TextStyle(fontFamily=BodyFontFamily,fontWeight=FontWeight.Medium,fontSize=12.sp,fontFeatureSettings="tnum"),
  labelSmall=TextStyle(fontFamily=BodyFontFamily,fontWeight=FontWeight.Medium,fontSize=11.sp,fontFeatureSettings="tnum")
 )
-@Composable fun ExpressiveNativeTheme(darkTheme:Boolean, content:@Composable ()->Unit) {
+@Composable fun ExpressiveNativeTheme(darkTheme:Boolean, dynamicColor:Boolean=false, content:@Composable ()->Unit) {
+ val context=LocalContext.current
  val view=LocalView.current
  if(!view.isInEditMode) SideEffect {
   val window=(view.context as? Activity)?.window ?: return@SideEffect
@@ -87,6 +92,6 @@ private val ExpressiveTypography = androidx.compose.material3.Typography(
   WindowCompat.getInsetsController(window,view).apply { isAppearanceLightStatusBars=!darkTheme; isAppearanceLightNavigationBars=!darkTheme }
  }
  CompositionLocalProvider(LocalMotionSpec provides MotionTokens.Default) {
-  MaterialTheme(colorScheme=if(darkTheme) DarkScheme else LightScheme,typography=ExpressiveTypography,content=content)
+  MaterialTheme(colorScheme=if(dynamicColor && Build.VERSION.SDK_INT>=Build.VERSION_CODES.S) { if(darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context) } else if(darkTheme) DarkScheme else LightScheme,typography=ExpressiveTypography,content=content)
  }
 }
