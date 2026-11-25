@@ -206,8 +206,8 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
     val currentTab = PrimaryTab.entries[tabIndex]
     val (fabLabel, fabIcon, fabAction) = when (currentTab) {
         PrimaryTab.GRAPH -> Triple("Import", Icons.Outlined.Add) { requestImport(false) }
-        PrimaryTab.TARGET -> Triple("Save", Icons.Outlined.Check) { saveTargetTrigger++ }
-        PrimaryTab.EQ -> Triple("Export", Icons.Outlined.Share) { exportEqTrigger++ }
+        PrimaryTab.TARGET -> Triple("Save", Icons.Outlined.Check) { saveTargetTrigger += 1 }
+        PrimaryTab.EQ -> Triple("Export", Icons.Outlined.Share) { exportEqTrigger += 1 }
     }
 
     ExpressiveNativeTheme(darkTheme = darkTheme, dynamicColor = settings.dynamicColor) {
