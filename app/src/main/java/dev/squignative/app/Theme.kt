@@ -1,0 +1,92 @@
+package dev.squignative.app
+import android.app.Activity
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.SpringSpec
+import androidx.compose.animation.core.spring
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.*
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
+
+val PureWhite = Color(0xFFFFFFFF)
+val WarmOffWhite = Color(0xFFF5F1EB)
+val DeepNavy = Color(0xFF020F2C)
+val Charcoal = Color(0xFF2B2F2E)
+val OledBlack = Color(0xFF000000)
+val DarkSurfaceLow = Color(0xFF121417)
+val DarkSurfaceHigh = Color(0xFF1C1F22)
+val HairlineDark = Color(0xFF2E3338)
+val HairlineLight = Color(0x262B2F2E)
+
+@Immutable data class MotionSpec(
+ val micro: SpringSpec<Float> = spring(dampingRatio=.82f, stiffness=900f),
+ val spatial: SpringSpec<Float> = spring(dampingRatio=.76f, stiffness=420f),
+ val expressive: SpringSpec<Float> = spring(dampingRatio=.64f, stiffness=320f),
+ val dismiss: SpringSpec<Float> = spring(dampingRatio=.88f, stiffness=650f),
+ val microDp: SpringSpec<Dp> = spring(dampingRatio=.82f, stiffness=900f),
+ val spatialDp: SpringSpec<Dp> = spring(dampingRatio=.76f, stiffness=420f),
+ val expressiveDp: SpringSpec<Dp> = spring(dampingRatio=.64f, stiffness=320f),
+ val dismissDp: SpringSpec<Dp> = spring(dampingRatio=.88f, stiffness=650f)
+)
+object MotionTokens {
+ val Default = MotionSpec()
+ const val FrameBudgetMs = 8.33
+ const val MaxTouchToVisualMs = 16L
+ const val PredictiveBackMinScale = .88f
+ val PredictiveBackCornerRadius = 28.dp
+ val FabCollapseScrollThreshold = 24.dp
+ const val NoBounceDamping = Spring.DampingRatioNoBouncy
+}
+val LocalMotionSpec = staticCompositionLocalOf { MotionTokens.Default }
+private val LightScheme = lightColorScheme(
+ primary=DeepNavy,onPrimary=PureWhite,primaryContainer=WarmOffWhite,onPrimaryContainer=DeepNavy,
+ secondary=Charcoal,onSecondary=PureWhite,secondaryContainer=WarmOffWhite,onSecondaryContainer=Charcoal,
+ tertiary=DeepNavy,onTertiary=PureWhite,background=WarmOffWhite,onBackground=Charcoal,
+ surface=PureWhite,onSurface=Charcoal,surfaceVariant=WarmOffWhite,onSurfaceVariant=Charcoal,
+ surfaceContainerLowest=PureWhite,surfaceContainerLow=WarmOffWhite,surfaceContainer=WarmOffWhite,
+ surfaceContainerHigh=PureWhite,surfaceContainerHighest=DeepNavy,outline=Charcoal,outlineVariant=HairlineLight
+)
+private val DarkScheme = darkColorScheme(
+ primary=PureWhite,onPrimary=DeepNavy,primaryContainer=DeepNavy,onPrimaryContainer=PureWhite,
+ secondary=WarmOffWhite,onSecondary=OledBlack,secondaryContainer=DarkSurfaceHigh,onSecondaryContainer=WarmOffWhite,
+ tertiary=PureWhite,onTertiary=OledBlack,background=OledBlack,onBackground=PureWhite,
+ surface=DarkSurfaceLow,onSurface=PureWhite,surfaceVariant=DarkSurfaceHigh,onSurfaceVariant=WarmOffWhite,
+ surfaceContainerLowest=OledBlack,surfaceContainerLow=DarkSurfaceLow,surfaceContainer=DarkSurfaceLow,
+ surfaceContainerHigh=DarkSurfaceHigh,surfaceContainerHighest=DeepNavy,outline=WarmOffWhite,outlineVariant=HairlineDark
+)
+val DisplayFontFamily = FontFamily.SansSerif
+val BodyFontFamily = FontFamily.SansSerif
+private val ExpressiveTypography = androidx.compose.material3.Typography(
+ displaySmall=TextStyle(fontFamily=DisplayFontFamily,fontWeight=FontWeight.SemiBold,fontSize=32.sp,lineHeight=38.sp,letterSpacing=(-.02).sp),
+ headlineSmall=TextStyle(fontFamily=DisplayFontFamily,fontWeight=FontWeight.SemiBold,fontSize=24.sp,lineHeight=30.sp,letterSpacing=(-.02).sp),
+ headlineMedium=TextStyle(fontFamily=DisplayFontFamily,fontWeight=FontWeight.SemiBold,fontSize=24.sp,lineHeight=30.sp),
+ titleLarge=TextStyle(fontFamily=DisplayFontFamily,fontWeight=FontWeight.SemiBold,fontSize=20.sp,lineHeight=26.sp),
+ titleMedium=TextStyle(fontFamily=DisplayFontFamily,fontWeight=FontWeight.Medium,fontSize=16.sp,lineHeight=22.sp),
+ bodyLarge=TextStyle(fontFamily=BodyFontFamily,fontSize=15.sp,lineHeight=21.sp),
+ bodyMedium=TextStyle(fontFamily=BodyFontFamily,fontSize=13.sp,lineHeight=18.sp),
+ labelLarge=TextStyle(fontFamily=BodyFontFamily,fontWeight=FontWeight.Medium,fontSize=13.sp,fontFeatureSettings="tnum"),
+ labelMedium=TextStyle(fontFamily=BodyFontFamily,fontWeight=FontWeight.Medium,fontSize=12.sp,fontFeatureSettings="tnum"),
+ labelSmall=TextStyle(fontFamily=BodyFontFamily,fontWeight=FontWeight.Medium,fontSize=11.sp,fontFeatureSettings="tnum")
+)
+@Composable fun ExpressiveNativeTheme(darkTheme:Boolean, content:@Composable ()->Unit) {
+ val view=LocalView.current
+ if(!view.isInEditMode) SideEffect {
+  val window=(view.context as? Activity)?.window ?: return@SideEffect
+  window.statusBarColor=Color.Transparent.toArgb()
+  window.navigationBarColor=Color.Transparent.toArgb()
+  WindowCompat.getInsetsController(window,view).apply { isAppearanceLightStatusBars=!darkTheme; isAppearanceLightNavigationBars=!darkTheme }
+ }
+ CompositionLocalProvider(LocalMotionSpec provides MotionTokens.Default) {
+  MaterialTheme(colorScheme=if(darkTheme) DarkScheme else LightScheme,typography=ExpressiveTypography,content=content)
+ }
+}
