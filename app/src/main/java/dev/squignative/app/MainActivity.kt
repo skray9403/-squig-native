@@ -40,7 +40,8 @@ private enum class AppTab(val title:String){GRAPH("Graph"),TARGET("Target"),EQ("
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun SquigNativeApp(pendingShare:String?,onShareConsumed:()->Unit) {
  val context=LocalContext.current
- var darkTheme by remember { mutableStateOf(isSystemInDarkTheme()) }
+ val systemDark = isSystemInDarkTheme()
+ var darkTheme by remember { mutableStateOf(systemDark) }
  var dynamicColor by remember { mutableStateOf(false) }
  val curves=remember { mutableStateListOf<ResponseCurve>().apply { val stored=CurveStore.load(context);if(stored.isEmpty())addAll(DemoData.samples())else addAll(stored) } }
  val scope=rememberCoroutineScope()
