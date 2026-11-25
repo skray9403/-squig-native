@@ -5,7 +5,7 @@ plugins {
 
 android {
     namespace = "dev.squignative.app"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "dev.squignative.app"
