@@ -83,7 +83,7 @@ private enum class AppTab(val title:String){GRAPH("Graph"),TARGET("Target"),EQ("
      MorphNavDestination("eq","EQ",Icons.Filled.Equalizer),
      MorphNavDestination("library","Library",Icons.Filled.FolderOpen),
      MorphNavDestination("settings","Settings",Icons.Filled.Settings)
-    ),selectedIndex=tabIndex,onSelectIndex={tabIndex=it},fabLabel="Import",onFabClick={requestImport(false)}
+    ),selectedIndex=tabIndex,onSelectIndex={tabIndex=it},fabLabel="Measurement",onFabClick={requestImport(false)}
    )},
    containerColor=MaterialTheme.colorScheme.background
   ){padding->Box(Modifier.fillMaxSize().padding(padding)){
