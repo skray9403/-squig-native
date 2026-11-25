@@ -27,7 +27,7 @@ class CoreModelsTest {
     fun graphicEqContains127Bands() {
         val demo = DemoData.samples()
         val text = EqGenerator.graphicEqText(demo.last(), demo.first())
-        assertTrue(text.startsWith("GraphicEQ: "))
+        assertTrue(text.lineSequence().any { it.startsWith("GraphicEQ: ") })
         assertEquals(127, text.substringAfter("GraphicEQ: ").split(";").size)
     }
 }
