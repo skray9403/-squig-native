@@ -33,20 +33,20 @@ val HairlineDark = Color(0xFF2E3338)
 val HairlineLight = Color(0x262B2F2E)
 
 @Immutable data class MotionSpec(
- val micro: SpringSpec<Float> = spring(dampingRatio=.82f, stiffness=900f),
- val spatial: SpringSpec<Float> = spring(dampingRatio=.76f, stiffness=420f),
- val expressive: SpringSpec<Float> = spring(dampingRatio=.64f, stiffness=320f),
- val dismiss: SpringSpec<Float> = spring(dampingRatio=.88f, stiffness=650f),
- val microDp: SpringSpec<Dp> = spring(dampingRatio=.82f, stiffness=900f),
- val spatialDp: SpringSpec<Dp> = spring(dampingRatio=.76f, stiffness=420f),
- val expressiveDp: SpringSpec<Dp> = spring(dampingRatio=.64f, stiffness=320f),
- val dismissDp: SpringSpec<Dp> = spring(dampingRatio=.88f, stiffness=650f)
+ val micro: SpringSpec<Float> = spring(dampingRatio=0.82f, stiffness=900f),
+ val spatial: SpringSpec<Float> = spring(dampingRatio=0.76f, stiffness=420f),
+ val expressive: SpringSpec<Float> = spring(dampingRatio=0.64f, stiffness=320f),
+ val dismiss: SpringSpec<Float> = spring(dampingRatio=0.88f, stiffness=650f),
+ val microDp: SpringSpec<Dp> = spring(dampingRatio=0.82f, stiffness=900f),
+ val spatialDp: SpringSpec<Dp> = spring(dampingRatio=0.76f, stiffness=420f),
+ val expressiveDp: SpringSpec<Dp> = spring(dampingRatio=0.64f, stiffness=320f),
+ val dismissDp: SpringSpec<Dp> = spring(dampingRatio=0.88f, stiffness=650f)
 )
 object MotionTokens {
  val Default = MotionSpec()
  const val FrameBudgetMs = 8.33
  const val MaxTouchToVisualMs = 16L
- const val PredictiveBackMinScale = .88f
+ const val PredictiveBackMinScale = 0.88f
  val PredictiveBackCornerRadius = 28.dp
  val FabCollapseScrollThreshold = 24.dp
  const val NoBounceDamping = Spring.DampingRatioNoBouncy
@@ -71,8 +71,8 @@ private val DarkScheme = darkColorScheme(
 val DisplayFontFamily = FontFamily.SansSerif
 val BodyFontFamily = FontFamily.SansSerif
 private val ExpressiveTypography = androidx.compose.material3.Typography(
- displaySmall=TextStyle(fontFamily=DisplayFontFamily,fontWeight=FontWeight.SemiBold,fontSize=32.sp,lineHeight=38.sp,letterSpacing=(-.02).sp),
- headlineSmall=TextStyle(fontFamily=DisplayFontFamily,fontWeight=FontWeight.SemiBold,fontSize=24.sp,lineHeight=30.sp,letterSpacing=(-.02).sp),
+ displaySmall=TextStyle(fontFamily=DisplayFontFamily,fontWeight=FontWeight.SemiBold,fontSize=32.sp,lineHeight=38.sp,letterSpacing=(-0.02).sp),
+ headlineSmall=TextStyle(fontFamily=DisplayFontFamily,fontWeight=FontWeight.SemiBold,fontSize=24.sp,lineHeight=30.sp,letterSpacing=(-0.02).sp),
  headlineMedium=TextStyle(fontFamily=DisplayFontFamily,fontWeight=FontWeight.SemiBold,fontSize=24.sp,lineHeight=30.sp),
  titleLarge=TextStyle(fontFamily=DisplayFontFamily,fontWeight=FontWeight.SemiBold,fontSize=20.sp,lineHeight=26.sp),
  titleMedium=TextStyle(fontFamily=DisplayFontFamily,fontWeight=FontWeight.Medium,fontSize=16.sp,lineHeight=22.sp),
