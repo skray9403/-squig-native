@@ -37,7 +37,7 @@ import androidx.compose.ui.unit.dp
  var drag by remember { mutableFloatStateOf(0f) }
  var pressed by remember { mutableStateOf(false) }
  val radius by animateFloatAsState(if(isFabCollapsed) 28f else 20f,motion.spatial,label="fab_radius")
- val scale by animateFloatAsState(if(pressed).94f else if(isFabCollapsed).96f else 1f,motion.micro,label="fab_scale")
+ val scale by animateFloatAsState(if(pressed) 0.94f else if(isFabCollapsed) 0.96f else 1f,motion.micro,label="fab_scale")
  Row(modifier.navigationBarsPadding().padding(horizontal=16.dp,vertical=12.dp),horizontalArrangement=Arrangement.spacedBy(10.dp),verticalAlignment=Alignment.CenterVertically) {
   Surface(color=MaterialTheme.colorScheme.surfaceContainerLow,contentColor=MaterialTheme.colorScheme.onSurface,shape=CircleShape,tonalElevation=0.dp,shadowElevation=0.dp,
    modifier=Modifier.weight(1f).height(60.dp).border(1.dp,MaterialTheme.colorScheme.outlineVariant,CircleShape)
