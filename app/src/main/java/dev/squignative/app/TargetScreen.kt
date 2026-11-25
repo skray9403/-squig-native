@@ -2,6 +2,8 @@ package dev.squignative.app
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,18 +18,22 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import java.util.Locale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun TargetScreen(onSaveTarget: (ResponseCurve) -> Unit) {
+fun TargetScreen(
+    externalSaveTrigger: Int = 0,
+    onSaveTarget: (ResponseCurve) -> Unit
+) {
     var name by rememberSaveable { mutableStateOf("Custom target") }
     var bass by rememberSaveable { mutableFloatStateOf(3f) }
     var ear by rememberSaveable { mutableFloatStateOf(6f) }
@@ -35,8 +41,25 @@ fun TargetScreen(onSaveTarget: (ResponseCurve) -> Unit) {
     var tilt by rememberSaveable { mutableFloatStateOf(-0.6f) }
     var air by rememberSaveable { mutableFloatStateOf(0f) }
 
+    fun emitSave() {
+        val safeName = name.trim().ifEmpty { "Custom target" }
+        onSaveTarget(
+            TargetDesigner.generate(
+                TargetConfig(bass, ear, center, tilt, air),
+                safeName
+            )
+        )
+    }
+
+    LaunchedEffect(externalSaveTrigger) {
+        if (externalSaveTrigger > 0) emitSave()
+    }
+
     Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -58,7 +81,7 @@ fun TargetScreen(onSaveTarget: (ResponseCurve) -> Unit) {
         Card {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Starting shapes", style = MaterialTheme.typography.titleMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
                         selected = bass == 3f && ear == 6f && tilt == -0.6f,
                         onClick = { bass = 3f; ear = 6f; center = 3000f; tilt = -0.6f; air = 0f },
@@ -88,7 +111,7 @@ fun TargetScreen(onSaveTarget: (ResponseCurve) -> Unit) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Curve model", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "The generated curve uses a low-frequency shelf, a bell-shaped ear-gain region, a logarithmic treble tilt and an optional high shelf. It is an editable mathematical target, not a copied IEF or Harman measurement.",
+                    "The generated curve uses a low-frequency shelf, a bell-shaped ear-gain region, a logarithmic treble tilt and an optional high shelf.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -96,15 +119,7 @@ fun TargetScreen(onSaveTarget: (ResponseCurve) -> Unit) {
         }
 
         Button(
-            onClick = {
-                val safeName = name.trim().ifEmpty { "Custom target" }
-                onSaveTarget(
-                    TargetDesigner.generate(
-                        TargetConfig(bass, ear, center, tilt, air),
-                        safeName
-                    )
-                )
-            },
+            onClick = ::emitSave,
             modifier = Modifier.fillMaxWidth()
         ) {
             Text("Generate and add target")

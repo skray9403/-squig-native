@@ -1,9 +1,16 @@
 package dev.squignative.app
 
+import java.util.Locale
 import java.util.UUID
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.ln
+import kotlin.math.log10
 import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 enum class CurveKind {
     MEASUREMENT,
@@ -37,12 +44,14 @@ data class PeqFilter(
     val index: Int,
     val frequencyHz: Double,
     val gainDb: Double,
-    val q: Double = 1.0
+    val q: Double = 1.41
 )
 
 data class PeqResult(
     val preampDb: Double,
-    val filters: List<PeqFilter>
+    val filters: List<PeqFilter>,
+    val rmsErrorBeforeDb: Double,
+    val rmsErrorAfterDb: Double
 )
 
 object ResponseParser {
@@ -58,7 +67,7 @@ object ResponseParser {
                 if (values.size < 2) null else {
                     val frequency = values[0]
                     val db = values[1]
-                    if (frequency in 5.0..50000.0 && db in -100.0..100.0) {
+                    if (frequency in 5.0..50000.0 && db in -100.0..100.0 && frequency.isFinite() && db.isFinite()) {
                         ResponsePoint(frequency, db)
                     } else null
                 }
@@ -75,6 +84,8 @@ object ResponseParser {
 }
 
 object CurveMath {
+    private val LN2 = ln(2.0)
+
     fun interpolate(points: List<ResponsePoint>, frequencyHz: Double): Double {
         if (points.isEmpty()) return 0.0
         if (frequencyHz <= points.first().frequencyHz) return points.first().db
@@ -97,20 +108,36 @@ object CurveMath {
         return points.map { it.copy(db = it.db - offset) }
     }
 
+    fun sigmaOctaves(amount: Float): Double = 0.04 + amount.coerceIn(0f, 1f) * 0.46
+
     fun smooth(points: List<ResponsePoint>, amount: Float): List<ResponsePoint> {
-        if (amount <= 0f || points.size < 3) return points
-        val sigmaOctaves = 0.06 + amount.coerceIn(0f, 1f) * 0.48
-        val sigma = sigmaOctaves * ln(2.0)
-        return points.map { point ->
+        if (amount <= 0.001f || points.size < 3) return points
+        val sigma = sigmaOctaves(amount) * LN2
+        val maxLogDist = 3.0 * sigma
+        val logFreqs = DoubleArray(points.size) { ln(points[it].frequencyHz) }
+
+        return List(points.size) { i ->
+            val centerLog = logFreqs[i]
             var weighted = 0.0
             var weightSum = 0.0
-            points.forEach { other ->
-                val distance = ln(other.frequencyHz / point.frequencyHz)
-                val weight = exp(-0.5 * (distance / sigma).pow(2))
-                weighted += other.db * weight
-                weightSum += weight
+
+            var j = i
+            while (j >= 0 && (centerLog - logFreqs[j]) <= maxLogDist) {
+                val z = (logFreqs[j] - centerLog) / sigma
+                val w = exp(-0.5 * z * z)
+                weighted += points[j].db * w
+                weightSum += w
+                j--
             }
-            point.copy(db = weighted / weightSum)
+            j = i + 1
+            while (j < points.size && (logFreqs[j] - centerLog) <= maxLogDist) {
+                val z = (logFreqs[j] - centerLog) / sigma
+                val w = exp(-0.5 * z * z)
+                weighted += points[j].db * w
+                weightSum += w
+                j++
+            }
+            points[i].copy(db = if (weightSum > 0.0) weighted / weightSum else points[i].db)
         }
     }
 
@@ -122,7 +149,7 @@ object CurveMath {
             val meanPressure = usable.map { curve ->
                 10.0.pow(interpolate(curve, frequency) / 20.0)
             }.average()
-            ResponsePoint(frequency, 20.0 * kotlin.math.log10(meanPressure))
+            ResponsePoint(frequency, 20.0 * log10(meanPressure))
         }
     }
 }
@@ -150,24 +177,127 @@ object TargetDesigner {
 }
 
 object EqGenerator {
+    private const val SAMPLE_RATE = 48000.0
     private val centers = listOf(31.5, 63.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 12000.0)
+    private val defaultQs = listOf(1.1, 1.2, 1.3, 1.4, 1.4, 1.4, 1.6, 1.8, 2.0, 1.6)
+
+    fun peakingMagnitudeDb(
+        freqHz: Double,
+        centerHz: Double,
+        gainDb: Double,
+        q: Double,
+        sampleRate: Double = SAMPLE_RATE
+    ): Double {
+        if (abs(gainDb) < 1e-6) return 0.0
+        val a = 10.0.pow(gainDb / 40.0)
+        val w0 = 2.0 * PI * centerHz / sampleRate
+        val alpha = sin(w0) / (2.0 * q)
+        val cosW0 = cos(w0)
+
+        val b0 = 1.0 + alpha * a
+        val b1 = -2.0 * cosW0
+        val b2 = 1.0 - alpha * a
+        val a0 = 1.0 + alpha / a
+        val a1 = -2.0 * cosW0
+        val a2 = 1.0 - alpha / a
+
+        val w = 2.0 * PI * freqHz / sampleRate
+        val cosW = cos(w)
+        val cos2W = cos(2.0 * w)
+        val sinW = sin(w)
+        val sin2W = sin(2.0 * w)
+
+        val numRe = b0 + b1 * cosW + b2 * cos2W
+        val numIm = -(b1 * sinW + b2 * sin2W)
+        val denRe = a0 + a1 * cosW + a2 * cos2W
+        val denIm = -(a1 * sinW + a2 * sin2W)
+
+        val magSq = (numRe * numRe + numIm * numIm) / (denRe * denRe + denIm * denIm).coerceAtLeast(1e-24)
+        return 10.0 * log10(magSq.coerceAtLeast(1e-24))
+    }
+
+    fun combinedResponseDb(freqHz: Double, filters: List<PeqFilter>): Double {
+        var total = 0.0
+        for (filter in filters) {
+            total += peakingMagnitudeDb(freqHz, filter.frequencyHz, filter.gainDb, filter.q)
+        }
+        return total
+    }
+
+    fun applyFilters(points: List<ResponsePoint>, filters: List<PeqFilter>): List<ResponsePoint> {
+        return points.map { pt ->
+            pt.copy(db = pt.db + combinedResponseDb(pt.frequencyHz, filters))
+        }
+    }
 
     fun generate(measurement: ResponseCurve, target: ResponseCurve): PeqResult {
         val measured = CurveMath.normalizeAt(measurement.points)
         val wanted = CurveMath.normalizeAt(target.points)
-        val filters = centers.mapIndexedNotNull { index, frequency ->
-            val delta = (CurveMath.interpolate(wanted, frequency) -
-                CurveMath.interpolate(measured, frequency)).coerceIn(-12.0, 12.0)
-            if (kotlin.math.abs(delta) < 0.65) null
-            else PeqFilter(index + 1, frequency, delta, q = 1.0)
+
+        val evalGrid = (0 until 160).map { i ->
+            20.0 * exp(i.toDouble() / 159.0 * ln(20000.0 / 20.0))
         }
-        val largestBoost = filters.maxOfOrNull { it.gainDb }?.coerceAtLeast(0.0) ?: 0.0
-        return PeqResult(preampDb = -largestBoost, filters = filters)
+        val targetError = DoubleArray(evalGrid.size) { i ->
+            CurveMath.interpolate(wanted, evalGrid[i]) - CurveMath.interpolate(measured, evalGrid[i])
+        }
+
+        val gains = DoubleArray(centers.size) { 0.0 }
+        val qs = defaultQs.toDoubleArray()
+
+        repeat(4) {
+            for (b in centers.indices) {
+                val fc = centers[b]
+                var residualAtCenter = 0.0
+                var weightSum = 0.0
+                for (i in evalGrid.indices) {
+                    val octDist = abs(ln(evalGrid[i] / fc) / ln(2.0))
+                    if (octDist <= 0.55) {
+                        var currentEq = 0.0
+                        for (other in centers.indices) {
+                            if (other != b && abs(gains[other]) > 0.01) {
+                                currentEq += peakingMagnitudeDb(evalGrid[i], centers[other], gains[other], qs[other])
+                            }
+                        }
+                        val w = exp(-0.5 * (octDist / 0.25).pow(2))
+                        residualAtCenter += (targetError[i] - currentEq) * w
+                        weightSum += w
+                    }
+                }
+                val proposed = if (weightSum > 0.0) residualAtCenter / weightSum else 0.0
+                gains[b] = proposed.coerceIn(-12.0, 12.0)
+            }
+        }
+
+        val activeFilters = centers.indices.mapNotNull { b ->
+            val g = gains[b]
+            if (abs(g) < 0.45) null
+            else PeqFilter(index = b + 1, frequencyHz = centers[b], gainDb = g, q = qs[b])
+        }.mapIndexed { idx, filter -> filter.copy(index = idx + 1) }
+
+        var maxPositiveBoost = 0.0
+        for (i in 0 until 480) {
+            val f = 20.0 * exp(i.toDouble() / 479.0 * ln(20000.0 / 20.0))
+            val resp = combinedResponseDb(f, activeFilters)
+            if (resp > maxPositiveBoost) maxPositiveBoost = resp
+        }
+
+        val rmsBefore = sqrt(targetError.map { it * it }.average())
+        val rmsAfter = sqrt(evalGrid.indices.map { i ->
+            val residual = targetError[i] - combinedResponseDb(evalGrid[i], activeFilters)
+            residual * residual
+        }.average())
+
+        return PeqResult(
+            preampDb = if (maxPositiveBoost > 0.0) -maxPositiveBoost else 0.0,
+            filters = activeFilters,
+            rmsErrorBeforeDb = rmsBefore,
+            rmsErrorAfterDb = rmsAfter
+        )
     }
 
     fun parametricText(result: PeqResult): String = buildString {
-        appendLine("# Squig Native - draft PEQ starting point")
-        appendLine("# Verify by listening; this is not a coupler-specific optimisation.")
+        appendLine("# Squig Native - 10-band biquad PEQ")
+        appendLine("# Preamp calculated from exact combined biquad peak gain (48 kHz)")
         appendLine("Preamp: " + format(result.preampDb) + " dB")
         result.filters.forEach { filter ->
             appendLine(
@@ -187,11 +317,11 @@ object EqGenerator {
                 CurveMath.interpolate(measured, frequency)).coerceIn(-12.0, 12.0)
             format(gain)
         }
-        return "# Squig Native - Wavelet / AutoEQ GraphicEQ starting point\nGraphicEQ: " +
+        return "# Squig Native - Wavelet / AutoEQ 127-band GraphicEQ\nGraphicEQ: " +
             values.joinToString("; ")
     }
 
-    private fun format(value: Double): String = String.format(java.util.Locale.US, "%.2f", value)
+    private fun format(value: Double): String = String.format(Locale.US, "%.2f", value)
 }
 
 object DemoData {
