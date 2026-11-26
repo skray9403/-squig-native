@@ -386,13 +386,13 @@ fun SquigCatalogScreen(
     var error by remember { mutableStateOf<String?>(null) }
     var stats by remember { mutableStateOf(SquigLocalRepository.stats(context)) }
 
-    fun refresh(source: SquigCatalogSource) {
+    fun refresh(source: SquigCatalogSource, tab: CatalogTab = selectedTab) {
         if (!source.canBrowse) return
         loading = true
         error = null
         scope.launch {
             try {
-                if (selectedTab == CatalogTab.MEASUREMENTS) {
+                if (tab == CatalogTab.MEASUREMENTS) {
                     entries = withContext(Dispatchers.IO) { SquigCatalogRepository.refreshCatalogue(context, source) }
                 } else {
                     targetEntries = withContext(Dispatchers.IO) { SquigCatalogRepository.refreshTargets(context, source) }
@@ -477,12 +477,12 @@ fun SquigCatalogScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(
                     selected = selectedTab == CatalogTab.MEASUREMENTS,
-                    onClick = { selectedTab = CatalogTab.MEASUREMENTS; refresh(selectedSource) },
+                    onClick = { selectedTab = CatalogTab.MEASUREMENTS; refresh(selectedSource, CatalogTab.MEASUREMENTS) },
                     label = { Text("Measurements") }
                 )
                 FilterChip(
                     selected = selectedTab == CatalogTab.TARGETS,
-                    onClick = { selectedTab = CatalogTab.TARGETS; refresh(selectedSource) },
+                    onClick = { selectedTab = CatalogTab.TARGETS; refresh(selectedSource, CatalogTab.TARGETS) },
                     label = { Text("Targets") }
                 )
             }
@@ -500,7 +500,7 @@ fun SquigCatalogScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 OutlinedButton(
-                    onClick = { refresh(selectedSource) },
+                    onClick = { refresh(selectedSource, selectedTab) },
                     enabled = !loading
                 ) { Text("Refresh") }
             }
