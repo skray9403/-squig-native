@@ -69,7 +69,8 @@ fun GraphScreen(
     onImport: (Boolean) -> Unit,
     onCurveChange: (ResponseCurve) -> Unit,
     onDelete: (String) -> Unit,
-    onFabCollapseChange: (Boolean) -> Unit = {}
+    onFabCollapseChange: (Boolean) -> Unit = {},
+    onBrowseCatalog: () -> Unit = {}
 ) {
     val scrollState = rememberScrollState()
     val thresholdPx = with(LocalDensity.current) { MotionTokens.FabCollapseScrollThreshold.toPx() }
@@ -100,6 +101,12 @@ fun GraphScreen(
             OutlinedButton(onClick = { onImport(true) }, modifier = Modifier.weight(1f)) {
                 Text("Import target")
             }
+        }
+        OutlinedButton(
+            onClick = onBrowseCatalog,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Browse online measurement catalogue")
         }
 
         Card {
