@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -86,9 +87,10 @@ fun FloatingMorphingNavigationDock(
 
     Row(
         modifier = modifier
+            .fillMaxWidth()
             .navigationBarsPadding()
             .padding(horizontal = 16.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Surface(
@@ -98,21 +100,35 @@ fun FloatingMorphingNavigationDock(
             tonalElevation = 0.dp,
             shadowElevation = 0.dp,
             modifier = Modifier
-                .weight(1f)
                 .height(60.dp)
                 .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
                 .pointerInput(destinations.size, selectedIndex) {
-                    val threshold = 48.dp.toPx()
+                    val threshold = 32.dp.toPx()
+                    var triggered = false
                     detectHorizontalDragGestures(
-                        onDragStart = { drag = 0f },
+                        onDragStart = {
+                            drag = 0f
+                            triggered = false
+                        },
+                        onDragEnd = {
+                            drag = 0f
+                            triggered = false
+                        },
+                        onDragCancel = {
+                            drag = 0f
+                            triggered = false
+                        },
                         onHorizontalDrag = { change, amount ->
                             change.consume()
+                            if (triggered) return@detectHorizontalDragGestures
                             drag += amount
                             if (drag <= -threshold && selectedIndex < destinations.lastIndex) {
+                                triggered = true
                                 drag = 0f
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onSelectIndex(selectedIndex + 1)
                             } else if (drag >= threshold && selectedIndex > 0) {
+                                triggered = true
                                 drag = 0f
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onSelectIndex(selectedIndex - 1)
@@ -138,7 +154,6 @@ fun FloatingMorphingNavigationDock(
                             }
                         },
                         modifier = Modifier
-                            .weight(if (selected) 1.65f else 1f)
                             .animateContentSize(spring(dampingRatio = 0.76f, stiffness = 420f))
                     )
                 }

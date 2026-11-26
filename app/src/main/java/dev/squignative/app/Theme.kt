@@ -148,11 +148,16 @@ fun ExpressiveNativeTheme(
             }
         }
     }
+    val scheme = when {
+        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        }
+        darkTheme -> DarkScheme
+        else -> LightScheme
+    }
     CompositionLocalProvider(LocalMotionSpec provides MotionTokens.Default) {
         MaterialTheme(
-            colorScheme = if (dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-            } else if (darkTheme) DarkScheme else LightScheme,
+            colorScheme = scheme,
             typography = ExpressiveTypography,
             content = content
         )

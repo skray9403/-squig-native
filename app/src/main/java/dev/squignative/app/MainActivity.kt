@@ -87,10 +87,12 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
     val systemDark = isSystemInDarkTheme()
 
     var settings by remember { mutableStateOf(CurveStore.loadSettings(context)) }
-    val darkTheme = when (settings.themeMode) {
-        ThemeMode.SYSTEM -> systemDark
-        ThemeMode.LIGHT -> false
-        ThemeMode.DARK -> true
+    val darkTheme = remember(settings.themeMode, systemDark) {
+        when (settings.themeMode) {
+            ThemeMode.SYSTEM -> systemDark
+            ThemeMode.LIGHT -> false
+            ThemeMode.DARK -> true
+        }
     }
 
     val curves = remember { mutableStateListOf<ResponseCurve>() }

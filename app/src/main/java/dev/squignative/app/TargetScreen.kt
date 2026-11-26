@@ -40,6 +40,17 @@ fun TargetScreen(
     var center by rememberSaveable { mutableFloatStateOf(3000f) }
     var tilt by rememberSaveable { mutableFloatStateOf(-0.6f) }
     var air by rememberSaveable { mutableFloatStateOf(0f) }
+    var selectedPresetId by rememberSaveable { mutableStateOf<String?>(TargetPresetCatalog.presets.first().id) }
+
+    fun applyPreset(preset: TargetPreset) {
+        name = preset.name
+        bass = preset.config.bassGainDb
+        ear = preset.config.earGainDb
+        center = preset.config.earGainCenterHz
+        tilt = preset.config.trebleTiltDbPerOctave
+        air = preset.config.airShelfDb
+        selectedPresetId = preset.id
+    }
 
     fun emitSave() {
         val safeName = name.trim().ifEmpty { "Custom target" }
@@ -80,30 +91,44 @@ fun TargetScreen(
 
         Card {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Starting shapes", style = MaterialTheme.typography.titleMedium)
+                Text("Built-in target presets", style = MaterialTheme.typography.titleMedium)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = bass == 3f && ear == 6f && tilt == -0.6f,
-                        onClick = { bass = 3f; ear = 6f; center = 3000f; tilt = -0.6f; air = 0f },
-                        label = { Text("Balanced") }
-                    )
-                    FilterChip(
-                        selected = bass == 0f && ear == 5f,
-                        onClick = { bass = 0f; ear = 5f; center = 2800f; tilt = -0.2f; air = 0f },
-                        label = { Text("Light bass") }
-                    )
-                    FilterChip(
-                        selected = bass == 6f && ear == 6f,
-                        onClick = { bass = 6f; ear = 6f; center = 3000f; tilt = -0.8f; air = 0f },
-                        label = { Text("Bass lift") }
-                    )
+                    TargetPresetCatalog.presets.forEach { preset ->
+                        FilterChip(
+                            selected = selectedPresetId == preset.id,
+                            onClick = { applyPreset(preset) },
+                            label = { Text(preset.name) }
+                        )
+                    }
                 }
+                val selectedPreset = TargetPresetCatalog.presets.firstOrNull { it.id == selectedPresetId }
+                Text(
+                    selectedPreset?.description
+                        ?: "Custom settings. Adjust the controls to shape your own target.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
 
-                SliderSetting("Bass shelf", bass, 0f..12f, " dB") { bass = it }
-                SliderSetting("Ear-gain amount", ear, 0f..12f, " dB") { ear = it }
-                SliderSetting("Ear-gain centre", center, 2000f..5000f, " Hz", decimals = 0) { center = it }
-                SliderSetting("Treble tilt", tilt, -2.5f..2.5f, " dB/oct") { tilt = it }
-                SliderSetting("Air shelf", air, -6f..6f, " dB") { air = it }
+                SliderSetting("Bass shelf", bass, 0f..12f, " dB") {
+                    bass = it
+                    selectedPresetId = null
+                }
+                SliderSetting("Ear-gain amount", ear, 0f..12f, " dB") {
+                    ear = it
+                    selectedPresetId = null
+                }
+                SliderSetting("Ear-gain centre", center, 2000f..5000f, " Hz", decimals = 0) {
+                    center = it
+                    selectedPresetId = null
+                }
+                SliderSetting("Treble tilt", tilt, -2.5f..2.5f, " dB/oct") {
+                    tilt = it
+                    selectedPresetId = null
+                }
+                SliderSetting("Air shelf", air, -6f..6f, " dB") {
+                    air = it
+                    selectedPresetId = null
+                }
             }
         }
 
