@@ -134,7 +134,7 @@ object SquigCatalogRepository {
         val config = fetchText(source.baseUrl.trimEnd('/') + "/config.js")
             ?: fetchText(source.baseUrl.trimEnd('/') + "/config_hp.js")
             ?: ""
-        val declared = Regex("""(?i)["']([^"']*?Target\\.txt)["']""")
+        val declared = Regex("""(?i)["']([^"']*?Target\.txt)["']""")
             .findAll(config)
             .map { it.groupValues[1] }
             .distinct()
