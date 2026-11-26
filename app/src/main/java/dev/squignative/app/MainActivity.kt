@@ -325,6 +325,8 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
                             onSmoothingChange = { updateSettings(settings.copy(smoothing = it)) },
                             normalized = settings.normalized,
                             onNormalizedChange = { updateSettings(settings.copy(normalized = it)) },
+                            enabledCatalogSourceIds = settings.enabledCatalogSourceIds,
+                            onCatalogSourcesChange = { updateSettings(settings.copy(enabledCatalogSourceIds = it)) },
                             repositoryStats = repositoryStats,
                             onClearRepository = {
                                 scope.launch {
