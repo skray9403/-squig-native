@@ -71,7 +71,20 @@ object SquigLocalRepository {
         type: String,
         remoteFile: String,
         channel: String
-    ): Boolean = readAsset(context, sourceId, type, remoteFile, channel) != null
+    ): Boolean {
+        val key = assetKey(sourceId, type, remoteFile, channel)
+        val cursor = database(context).readableDatabase.query(
+            "assets",
+            arrayOf("relative_path"),
+            "asset_key = ?",
+            arrayOf(key),
+            null,
+            null,
+            null
+        )
+        val relativePath = cursor.use { if (it.moveToFirst()) it.getString(0) else null } ?: return false
+        return File(context.filesDir, relativePath).isFile
+    }
 
     fun saveAsset(
         context: Context,
