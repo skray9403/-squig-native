@@ -17,7 +17,8 @@ data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val dynamicColor: Boolean = false,
     val smoothing: Float = 0.18f,
-    val normalized: Boolean = true
+    val normalized: Boolean = true,
+    val enabledCatalogSourceIds: Set<String> = SquigCatalogSources.all.filter { it.canBrowse }.map { it.id }.toSet()
 )
 
 object CurveStore {
@@ -35,7 +36,9 @@ object CurveStore {
             themeMode = themeMode,
             dynamicColor = prefs.getBoolean("dynamic_color", false),
             smoothing = prefs.getFloat("smoothing", 0.18f).coerceIn(0f, 1f),
-            normalized = prefs.getBoolean("normalized", true)
+            normalized = prefs.getBoolean("normalized", true),
+            enabledCatalogSourceIds = prefs.getStringSet("catalog_sources", null)?.toSet()
+                ?: SquigCatalogSources.all.filter { it.canBrowse }.map { it.id }.toSet()
         )
     }
 
@@ -46,6 +49,7 @@ object CurveStore {
             .putBoolean("dynamic_color", settings.dynamicColor)
             .putFloat("smoothing", settings.smoothing)
             .putBoolean("normalized", settings.normalized)
+            .putStringSet("catalog_sources", settings.enabledCatalogSourceIds)
             .apply()
     }
 
