@@ -50,6 +50,67 @@ jobs:
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
+      - name: Create flat source package
+        if: success()
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import shutil, subprocess, zipfile
+          root = Path.cwd()
+          out = root / 'flat-project'
+          if out.exists(): shutil.rmtree(out)
+          out.mkdir()
+          roles = {
+            'LICENSE': 'Project license terms.',
+            'README.md': 'Project overview, setup, and usage documentation.',
+            'app__build.gradle.kts': 'Android application module build configuration and dependencies.',
+            'app__src__main__AndroidManifest.xml': 'Android app manifest, components, permissions, and metadata.',
+            'app__src__main__java__dev__squignative__app__BottomMorphingBar.kt': 'Composable morphing bottom navigation bar and interactions.',
+            'app__src__main__java__dev__squignative__app__CoreModels.kt': 'Core application data models and shared domain types.',
+            'app__src__main__java__dev__squignative__app__CurveStore.kt': 'Storage and management of EQ curve data.',
+            'app__src__main__java__dev__squignative__app__EqExport.kt': 'EQ curve export functionality and serialization.',
+            'app__src__main__java__dev__squignative__app__EqScreen.kt': 'Equalizer screen UI and editing interactions.',
+            'app__src__main__java__dev__squignative__app__GraphScreen.kt': 'Frequency response graph visualization UI.',
+            'app__src__main__java__dev__squignative__app__MainActivity.kt': 'Android activity entry point and navigation setup.',
+            'app__src__main__java__dev__squignative__app__SettingsScreen.kt': 'Application settings screen UI.',
+            'app__src__main__java__dev__squignative__app__SquigCatalog.kt': 'Squig catalogue data, search models, and logic.',
+            'app__src__main__java__dev__squignative__app__SquigLocalRepository.kt': 'Local persistence and repository access for Squig data.',
+            'app__src__main__java__dev__squignative__app__SquigShareImporter.kt': 'Import handling for shared Squig links and content.',
+            'app__src__main__java__dev__squignative__app__TargetPresets.kt': 'Target curve presets and definitions.',
+            'app__src__main__java__dev__squignative__app__TargetScreen.kt': 'Target curve selection and management UI.',
+            'app__src__main__java__dev__squignative__app__Theme.kt': 'Compose theme, colors, and typography configuration.',
+            'app__src__main__res__values__themes.xml': 'Android resource theme declarations.',
+            'app__src__test__java__dev__squignative__app__CoreModelsTest.kt': 'Unit tests for core application models.',
+            'app__src__test__java__dev__squignative__app__EqExportTest.kt': 'Unit tests for EQ export behavior.',
+            'build.gradle.kts': 'Root Gradle build configuration.',
+            'gradle.properties': 'Gradle and Android build properties.',
+            'settings.gradle.kts': 'Gradle project and module inclusion settings.'
+          }
+          entries = []
+          for rel in sorted(subprocess.check_output(['git','ls-files'], text=True).splitlines()):
+            src = root / rel
+            if not src.is_file(): continue
+            name = rel.replace('/', '__')
+            shutil.copy2(src, out / name)
+            entries.append((name, rel, roles.get(name, 'Repository automation or configuration file.')))
+          lines = ['# Flat project directory', '', 'All repository files are copied into this single directory. Original path separators are represented by double underscores in each flattened filename.', '', '| Flattened filename | Original repository path | Role |', '|---|---|---|']
+          lines += [f'| {name} | {rel} | {role} |' for name,rel,role in entries]
+          (out / 'DIRECTORY.md').write_text('\n'.join(lines)+'\n', encoding='utf-8')
+          archive = root / 'squig-native-flat-source.zip'
+          with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as z:
+            for p in sorted(out.iterdir()): z.write(p, arcname='flat-project/'+p.name)
+          print(f'Packaged {len(entries)} repository files plus DIRECTORY.md')
+          PY
+
+      - name: Upload flat source ZIP
+        uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: squig-native-flat-source
+          path: squig-native-flat-source.zip
+          if-no-files-found: error
+
       - name: Upload test reports on failure
         uses: actions/upload-artifact@v4
         if: failure()

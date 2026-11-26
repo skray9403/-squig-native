@@ -1,0 +1,74 @@
+name: Export Flat Source
+on:
+  push:
+    branches: [ feature/catalogue-search-eq-reference ]
+    paths:
+      - .github/workflows/export-flat-source.yml
+permissions:
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Flatten source tree
+        shell: bash
+        run: |
+          mkdir -p flat-project
+          python3 - <<'PY'
+          from pathlib import Path
+          import shutil
+          root = Path('.')
+          out = Path('flat-project')
+          roles = {
+            'BottomMorphingBar.kt': 'Floating morphing navigation dock and gesture/animation behavior.',
+            'CoreModels.kt': 'Core response-curve, measurement, target, and EQ models and processing algorithms.',
+            'CurveStore.kt': 'Persistent app settings and local response-curve storage.',
+            'EqExport.kt': 'EQ export formats, fixed-band conversion, and compatibility warnings.',
+            'EqScreen.kt': 'EQ Studio UI for selecting measurement/reference curves and exporting EQ.',
+            'GraphScreen.kt': 'Frequency-response graph UI and curve visualization.',
+            'MainActivity.kt': 'Android entry point, app navigation, state wiring, and import/share handling.',
+            'SettingsScreen.kt': 'Application settings and measurement-catalogue source controls.',
+            'SquigCatalog.kt': 'Online catalogue discovery, refresh, caching integration, and measurement/target loading.',
+            'SquigLocalRepository.kt': 'On-device repository for downloaded measurement and target files.',
+            'SquigShareImporter.kt': 'Import of Squiglink shared measurement URLs.',
+            'TargetPresets.kt': 'Built-in target curve presets.',
+            'TargetScreen.kt': 'Target-curve editor UI.',
+            'Theme.kt': 'Compose theme, colors, typography, and motion specifications.',
+            'AndroidManifest.xml': 'Android app declaration, permissions, launcher and URL/share intent filters.',
+            'themes.xml': 'Android platform theme resources.',
+            'CoreModelsTest.kt': 'Unit tests for core curve and EQ model behavior.',
+            'EqExportTest.kt': 'Unit tests for EQ export formatting and fixed-band conversion.',
+            'build.gradle.kts': 'Gradle module build configuration and Android/Compose dependencies.',
+            'settings.gradle.kts': 'Gradle project and plugin repository configuration.',
+            'gradle.properties': 'Gradle build properties.',
+            'android.yml': 'GitHub Actions CI workflow for tests and debug APK builds.',
+            'README.md': 'Project overview, capabilities, accuracy caveats, and build instructions.',
+            'LICENSE': 'Project license.'
+          }
+          rows = []
+          for p in sorted(root.rglob('*')):
+              if not p.is_file() or '.git' in p.parts or 'flat-project' in p.parts:
+                  continue
+              rel = p.as_posix()
+              flat = rel.replace('/', '__')
+              shutil.copy2(p, out / flat)
+              role = roles.get(p.name, 'Project support/configuration file; original path is recorded below.')
+              rows.append((flat, rel, role))
+          with (out / 'DIRECTORY.md').open('w') as f:
+              f.write('# Flat project directory\n\n')
+              f.write('Source snapshot commit: ' + '${{ github.sha }}' + '\n\n')
+              f.write('All files are in this one directory. Original path separators are replaced with double underscores.\n\n')
+              f.write('| Flat filename | Original repository path | Role |\n|---|---|---|\n')
+              for flat, rel, role in rows:
+                  f.write('| ' + flat + ' | ' + rel + ' | ' + role + ' |\n')
+          PY
+          cd flat-project
+          zip -9 -r ../squig-native-flat-source.zip .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: squig-native-flat-source
+          path: squig-native-flat-source.zip
+          if-no-files-found: error

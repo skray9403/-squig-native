@@ -37,6 +37,8 @@ fun SettingsScreen(
     onSmoothingChange: (Float) -> Unit,
     normalized: Boolean,
     onNormalizedChange: (Boolean) -> Unit,
+    enabledCatalogSourceIds: Set<String> = SquigCatalogSources.all.filter { it.canBrowse }.map { it.id }.toSet(),
+    onCatalogSourcesChange: (Set<String>) -> Unit = {},
     repositoryStats: LocalRepositoryStats = LocalRepositoryStats(0, 0, 0),
     onClearRepository: () -> Unit = {},
     onResetDemoData: () -> Unit = {}
@@ -109,6 +111,18 @@ fun SettingsScreen(
                         )
                     }
                     Slider(value = smoothing, onValueChange = onSmoothingChange, valueRange = 0f..1f)
+                }
+            }
+        }
+
+        Card {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Measurement catalogues", style = MaterialTheme.typography.titleMedium)
+                Text("Enabled sources are searched together by default. Disable sources you do not want in search results.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                SquigCatalogSources.all.filter { it.canBrowse }.forEach { source ->
+                    SettingSwitch(source.name, source.description, source.id in enabledCatalogSourceIds) { enabled ->
+                        onCatalogSourcesChange(if (enabled) enabledCatalogSourceIds + source.id else enabledCatalogSourceIds - source.id)
+                    }
                 }
             }
         }
