@@ -134,7 +134,7 @@ object SquigCatalogRepository {
         val config = fetchText(source.baseUrl.trimEnd('/') + "/config.js")
             ?: fetchText(source.baseUrl.trimEnd('/') + "/config_hp.js")
             ?: ""
-        val declared = Regex("""(?i)["']([^"'\\r\\n]*?(?:Target|target)\\.txt)["']""")
+        val declared = Regex("""(?i)["']([^"']*?Target\\.txt)["']""")
             .findAll(config)
             .map { it.groupValues[1] }
             .distinct()
@@ -419,10 +419,15 @@ fun SquigCatalogScreen(
                 targetEntries = withContext(Dispatchers.IO) {
                     SquigCatalogRepository.loadCachedTargets(context, selectedSource)
                 }
-                val fetchedEntries = withContext(Dispatchers.IO) {
-                    SquigCatalogRepository.refreshCatalogue(context, selectedSource)
+                if (selectedTab == CatalogTab.MEASUREMENTS) {
+                    entries = withContext(Dispatchers.IO) {
+                        SquigCatalogRepository.refreshCatalogue(context, selectedSource)
+                    }
+                } else {
+                    targetEntries = withContext(Dispatchers.IO) {
+                        SquigCatalogRepository.refreshTargets(context, selectedSource)
+                    }
                 }
-                entries = fetchedEntries
             } catch (e: Exception) {
                 error = e.message ?: "Catalogue unavailable."
             } finally {
