@@ -3,6 +3,7 @@ package dev.squignative.app
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -183,6 +184,7 @@ object SquigCatalogRepository {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SquigCatalogScreen(
     onImported: (List<ResponseCurve>) -> Unit
