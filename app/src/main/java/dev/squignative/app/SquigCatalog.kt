@@ -1,10 +1,11 @@
 package dev.squignative.app
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -40,6 +41,7 @@ import java.net.URL
 import java.net.URLEncoder
 
 enum class CatalogKind { IEM, HEADPHONE }
+enum class CatalogTab { MEASUREMENTS, TARGETS }
 
 data class SquigCatalogSource(
     val id: String,
@@ -51,11 +53,21 @@ data class SquigCatalogSource(
     val description: String = ""
 ) {
     val canBrowse: Boolean get() = cataloguePath != null
+    val measurementDirectories: List<String>
+        get() = listOf(dataDirectory + "phones/", dataDirectory).distinct()
+    val targetDirectories: List<String>
+        get() = listOf(dataDirectory + "targets/", dataDirectory + "target/", dataDirectory).distinct()
 }
 
 data class SquigCatalogEntry(
     val brand: String,
     val model: String,
+    val fileName: String,
+    val sourceId: String
+)
+
+data class SquigTargetEntry(
+    val name: String,
     val fileName: String,
     val sourceId: String
 )
@@ -71,12 +83,12 @@ object SquigCatalogSources {
         SquigCatalogSource("eplv", "EPLV", "https://eplv.squig.link/", description = "Independent Squiglink instance"),
         SquigCatalogSource("bedrock", "Bedrock Reviews", "https://bedrock.squig.link/", description = "Bedrock Reviews measurements"),
         SquigCatalogSource("regancipher", "Regan Cipher", "https://regancipher.squig.link/", description = "Wireless and IEM measurements"),
-        SquigCatalogSource("vortex", "Vortex Reviews", "https://vortexreviews.squig.link/", description = "Vortex Reviews measurements"),
+        SquigCatalogSource("vortex", "Vortex Reviews", "https://vortex.squig.link/", description = "Vortex Reviews measurements"),
         SquigCatalogSource("techiefelix", "TechieFelixLP", "https://techiefelixlp.squig.link/", description = "Independent Squiglink instance"),
         SquigCatalogSource("suporsalad", "SupOrSalad", "https://suporsalad.squig.link/", description = "Independent Squiglink instance"),
         SquigCatalogSource("super-review-hp", "Super* Review · Headphones", "https://squig.link/", CatalogKind.HEADPHONE, "data_hp/", "data_hp/phone_book.json", "Super* Review headphone measurements"),
         SquigCatalogSource("audio-discourse-hp", "Audio Discourse · Headphones", "https://headphones.audiodiscourse.com/", CatalogKind.HEADPHONE, "data/", "data/phone_book.json", "Community headphone database"),
-        SquigCatalogSource("crinacle", "Crinacle · In-Ear Fidelity model list", "https://crinacle.com/graphs/iems/", cataloguePath = null, description = "Public In-Ear Fidelity measurement list. The measurement files are not exposed through the standard Squiglink catalogue format."),
+        SquigCatalogSource("crinacle", "Crinacle · In-Ear Fidelity model list", "https://crinacle.com/graphs/iems/", cataloguePath = null, description = "Measurement list is not exposed through the standard Squiglink catalogue format."),
         SquigCatalogSource("crinacle-5128", "Crinacle · 5128 graph tool", "https://graph.hangout.audio/iem/5128/", cataloguePath = null, description = "Crinacle's graph tool using the B&K Type 5128 simulator."),
         SquigCatalogSource("crinacle-711", "Crinacle · 711 graph tool", "https://graph.hangout.audio/iem/711/", cataloguePath = null, description = "Crinacle's graph tool using the IEC 60318-4 711 coupler."),
         SquigCatalogSource("banbeucmas", "Banbeucmas", "https://banbeu.com/graph/tool/", cataloguePath = null, description = "External graph database"),
@@ -85,10 +97,137 @@ object SquigCatalogSources {
 }
 
 object SquigCatalogRepository {
-    fun loadCatalogue(source: SquigCatalogSource): List<SquigCatalogEntry> {
+    private val fallbackTargets = listOf(
+        "Harman IE 2019v2 Target.txt",
+        "Harman IE 2017v2 Target.txt",
+        "IEF Neutral Target.txt",
+        "Diffuse Field Target.txt",
+        "Crinacle Target.txt",
+        "Free Field Target.txt"
+    )
+
+    fun loadCachedCatalogue(context: Context, source: SquigCatalogSource): List<SquigCatalogEntry> {
+        val raw = SquigLocalRepository.cachedCatalogue(context, source.id) ?: return emptyList()
+        return parseCatalogue(source, raw)
+    }
+
+    fun refreshCatalogue(context: Context, source: SquigCatalogSource): List<SquigCatalogEntry> {
         val path = source.cataloguePath ?: throw IllegalArgumentException("This source opens as an external catalogue.")
-        val json = fetch(source.baseUrl.trimEnd('/') + "/" + path)
-            ?: throw IllegalStateException("Could not download the catalogue from ${source.name}. The site may block direct catalogue access.")
+        val url = source.baseUrl.trimEnd('/') + "/" + path
+        val fresh = fetchText(url)
+        if (fresh != null) {
+            val parsed = parseCatalogue(source, fresh)
+            SquigLocalRepository.saveCatalogue(context, source.id, fresh)
+            return parsed
+        }
+        val cached = loadCachedCatalogue(context, source)
+        if (cached.isNotEmpty()) return cached
+        throw IllegalStateException("Could not download the catalogue from ${source.name}; the site may block direct catalogue access.")
+    }
+
+    fun loadCachedTargets(context: Context, source: SquigCatalogSource): List<SquigTargetEntry> {
+        val raw = SquigLocalRepository.cachedCatalogue(context, "${source.id}-targets") ?: return emptyList()
+        return parseTargets(source, raw)
+    }
+
+    fun refreshTargets(context: Context, source: SquigCatalogSource): List<SquigTargetEntry> {
+        val config = fetchText(source.baseUrl.trimEnd('/') + "/config.js")
+            ?: fetchText(source.baseUrl.trimEnd('/') + "/config_hp.js")
+            ?: ""
+        val declared = Regex("""(?i)["']([^"'\\r\\n]*?(?:Target|target)\\.txt)["']""")
+            .findAll(config)
+            .map { it.groupValues[1] }
+            .distinct()
+            .toList()
+
+        val candidates = (declared + fallbackTargets).distinct()
+        val found = linkedMapOf<String, SquigTargetEntry>()
+        for (candidate in candidates) {
+            val paths = targetPaths(source, candidate)
+            for (path in paths) {
+                if (!probe(source.baseUrl.trimEnd('/') + "/" + encodePath(path))) continue
+                val fileName = path.substringAfterLast('/')
+                val display = fileName.removeSuffix(".txt")
+                found.putIfAbsent(fileName, SquigTargetEntry(display, path, source.id))
+                break
+            }
+        }
+        val result = found.values.sortedBy { it.name.lowercase() }
+        if (result.isNotEmpty()) {
+            val json = JSONArray().apply {
+                result.forEach { put(JSONObject().put("name", it.name).put("fileName", it.fileName)) }
+            }
+            SquigLocalRepository.saveCatalogue(context, "${source.id}-targets", json.toString())
+            return result
+        }
+        val cached = loadCachedTargets(context, source)
+        if (cached.isNotEmpty()) return cached
+        throw IllegalStateException("No public target manifest or discoverable target files were found for ${source.name}.")
+    }
+
+    fun loadMeasurement(context: Context, source: SquigCatalogSource, entry: SquigCatalogEntry): List<ResponseCurve> {
+        val left = loadMeasurementText(context, source, entry, "L")
+        val right = loadMeasurementText(context, source, entry, "R")
+        val result = mutableListOf<ResponseCurve>()
+        if (left != null) result += ResponseCurve(
+            name = "${entry.brand} ${entry.model} · L",
+            kind = CurveKind.MEASUREMENT,
+            points = ResponseParser.parse(left),
+            source = "Squiglink · ${source.name}"
+        )
+        if (right != null) result += ResponseCurve(
+            name = "${entry.brand} ${entry.model} · R",
+            kind = CurveKind.MEASUREMENT,
+            points = ResponseParser.parse(right),
+            source = "Squiglink · ${source.name}"
+        )
+        if (result.isEmpty()) {
+            val single = loadMeasurementText(context, source, entry, "S")
+            if (single != null) result += ResponseCurve(
+                name = "${entry.brand} ${entry.model}",
+                kind = CurveKind.MEASUREMENT,
+                points = ResponseParser.parse(single),
+                source = "Squiglink · ${source.name}"
+            )
+        }
+        if (result.isEmpty()) throw IllegalStateException("No measurement files were found for ${entry.brand} ${entry.model}.")
+        return result
+    }
+
+    fun loadTarget(context: Context, source: SquigCatalogSource, entry: SquigTargetEntry): ResponseCurve {
+        val cached = SquigLocalRepository.readAsset(
+            context, source.id, "target", entry.fileName, "T"
+        )
+        val body = cached ?: run {
+            val text = fetchText(source.baseUrl.trimEnd('/') + "/" + encodePath(entry.fileName))
+                ?: throw IllegalStateException("Could not download target ${entry.name}.")
+            if (ResponseParser.parse(text).size < 2) throw IllegalStateException("Target ${entry.name} has no valid frequency-response points.")
+            SquigLocalRepository.saveAsset(
+                context, source.id, "target", "Target", entry.name, entry.fileName, "T", text
+            )
+            text
+        }
+        val points = ResponseParser.parse(body)
+        if (points.size < 2) throw IllegalStateException("Cached target ${entry.name} is invalid.")
+        return ResponseCurve(
+            name = entry.name,
+            kind = CurveKind.TARGET,
+            points = points,
+            source = "Target · ${source.name} · ${entry.fileName}"
+        )
+    }
+
+    fun isMeasurementDownloaded(context: Context, source: SquigCatalogSource, entry: SquigCatalogEntry): Boolean {
+        val baseName = entry.fileName.removeSuffix(".txt")
+        return SquigLocalRepository.hasAsset(context, source.id, "measurement", baseName, "L") ||
+            SquigLocalRepository.hasAsset(context, source.id, "measurement", baseName, "R") ||
+            SquigLocalRepository.hasAsset(context, source.id, "measurement", baseName, "S")
+    }
+
+    fun isTargetDownloaded(context: Context, source: SquigCatalogSource, entry: SquigTargetEntry): Boolean =
+        SquigLocalRepository.hasAsset(context, source.id, "target", entry.fileName, "T")
+
+    private fun parseCatalogue(source: SquigCatalogSource, json: String): List<SquigCatalogEntry> {
         val brands = JSONArray(json)
         val entries = mutableListOf<SquigCatalogEntry>()
         for (i in 0 until brands.length()) {
@@ -130,35 +269,75 @@ object SquigCatalogRepository {
             })
     }
 
-    fun loadMeasurement(source: SquigCatalogSource, entry: SquigCatalogEntry): List<ResponseCurve> {
-        val base = source.baseUrl.trimEnd('/') + "/" + source.dataDirectory
-        val file = encodePath(entry.fileName)
-        val left = fetch(base + file + "%20L.txt")?.let(ResponseParser::parse).orEmpty()
-        val right = fetch(base + file + "%20R.txt")?.let(ResponseParser::parse).orEmpty()
-        val result = mutableListOf<ResponseCurve>()
-        if (left.size >= 2) result += ResponseCurve(
-            name = "${entry.brand} ${entry.model} · L",
-            kind = CurveKind.MEASUREMENT,
-            points = left,
-            source = "Squiglink · ${source.name}"
-        )
-        if (right.size >= 2) result += ResponseCurve(
-            name = "${entry.brand} ${entry.model} · R",
-            kind = CurveKind.MEASUREMENT,
-            points = right,
-            source = "Squiglink · ${source.name}"
-        )
-        if (result.isEmpty()) {
-            val single = fetch(base + file + ".txt")?.let(ResponseParser::parse).orEmpty()
-            if (single.size >= 2) result += ResponseCurve(
-                name = "${entry.brand} ${entry.model}",
-                kind = CurveKind.MEASUREMENT,
-                points = single,
-                source = "Squiglink · ${source.name}"
-            )
+    private fun parseTargets(source: SquigCatalogSource, raw: String): List<SquigTargetEntry> = try {
+        val array = JSONArray(raw)
+        buildList {
+            for (i in 0 until array.length()) {
+                val item = array.optJSONObject(i) ?: continue
+                val name = item.optString("name")
+                val fileName = item.optString("fileName")
+                if (name.isNotBlank() && fileName.isNotBlank()) add(SquigTargetEntry(name, fileName, source.id))
+            }
         }
-        if (result.isEmpty()) throw IllegalStateException("No measurement files were found for ${entry.brand} ${entry.model}.")
-        return result
+    } catch (_: Exception) {
+        emptyList()
+    }
+
+    private fun loadMeasurementText(
+        context: Context,
+        source: SquigCatalogSource,
+        entry: SquigCatalogEntry,
+        channel: String
+    ): String? {
+        val baseName = entry.fileName.removeSuffix(".txt")
+        SquigLocalRepository.readAsset(context, source.id, "measurement", baseName, channel)?.let { cached ->
+            if (ResponseParser.parse(cached).size >= 2) return cached
+        }
+        val suffix = when (channel) {
+            "L" -> " L.txt"
+            "R" -> " R.txt"
+            else -> ".txt"
+        }
+        for (directory in source.measurementDirectories) {
+            val path = directory.trimEnd('/') + "/" + baseName + suffix
+            val text = fetchText(source.baseUrl.trimEnd('/') + "/" + encodePath(path)) ?: continue
+            if (ResponseParser.parse(text).size < 2) continue
+            SquigLocalRepository.saveAsset(
+                context,
+                source.id,
+                "measurement",
+                entry.brand,
+                entry.model,
+                baseName,
+                channel,
+                text
+            )
+            return text
+        }
+        return null
+    }
+
+    private fun targetPaths(source: SquigCatalogSource, candidate: String): List<String> {
+        val clean = candidate.trim().removePrefix("./").removePrefix("/")
+        if (clean.startsWith("data/") || clean.startsWith("data_hp/")) return listOf(clean)
+        if (clean.contains('/')) return listOf(clean)
+        return source.targetDirectories.map { it.trimEnd('/') + "/" + clean }
+    }
+
+    private fun probe(urlText: String): Boolean {
+        val connection = runCatching { URL(urlText).openConnection() as HttpURLConnection }.getOrNull() ?: return false
+        return try {
+            connection.requestMethod = "HEAD"
+            connection.connectTimeout = 4_000
+            connection.readTimeout = 4_000
+            connection.instanceFollowRedirects = true
+            connection.setRequestProperty("User-Agent", "SquigNative/0.3 Android")
+            connection.responseCode in 200..299
+        } catch (_: Exception) {
+            false
+        } finally {
+            connection.disconnect()
+        }
     }
 
     private fun JSONArray.strings(): List<String> = buildList {
@@ -169,14 +348,14 @@ object SquigCatalogRepository {
         URLEncoder.encode(it, "UTF-8").replace("+", "%20")
     }
 
-    private fun fetch(urlText: String): String? {
+    private fun fetchText(urlText: String): String? {
         val connection = runCatching { URL(urlText).openConnection() as HttpURLConnection }.getOrNull() ?: return null
         return try {
-            connection.connectTimeout = 12_000
-            connection.readTimeout = 20_000
+            connection.connectTimeout = 10_000
+            connection.readTimeout = 18_000
             connection.instanceFollowRedirects = true
-            connection.setRequestProperty("User-Agent", "SquigNative/0.2 Android")
-            connection.setRequestProperty("Accept", "application/json,text/plain,*/*;q=0.8")
+            connection.setRequestProperty("User-Agent", "SquigNative/0.3 Android")
+            connection.setRequestProperty("Accept", "application/json,text/plain,application/javascript,*/*;q=0.8")
             if (connection.responseCode != HttpURLConnection.HTTP_OK) return null
             val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
             if (body.length > 8_000_000 || body.trimStart().startsWith("<!DOCTYPE", true) ||
@@ -192,24 +371,58 @@ object SquigCatalogRepository {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SquigCatalogScreen(
-    onImported: (List<ResponseCurve>) -> Unit
+    onImported: (List<ResponseCurve>) -> Unit,
+    onTargetImported: (ResponseCurve) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var selectedSource by remember { mutableStateOf(SquigCatalogSources.all.first()) }
+    var selectedTab by remember { mutableStateOf(CatalogTab.MEASUREMENTS) }
     var search by remember { mutableStateOf("") }
     var entries by remember { mutableStateOf<List<SquigCatalogEntry>>(emptyList()) }
+    var targetEntries by remember { mutableStateOf<List<SquigTargetEntry>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var importing by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+    var stats by remember { mutableStateOf(SquigLocalRepository.stats(context)) }
+
+    fun refresh(source: SquigCatalogSource) {
+        if (!source.canBrowse) return
+        loading = true
+        error = null
+        scope.launch {
+            try {
+                if (selectedTab == CatalogTab.MEASUREMENTS) {
+                    entries = withContext(Dispatchers.IO) { SquigCatalogRepository.refreshCatalogue(context, source) }
+                } else {
+                    targetEntries = withContext(Dispatchers.IO) { SquigCatalogRepository.refreshTargets(context, source) }
+                }
+                stats = withContext(Dispatchers.IO) { SquigLocalRepository.stats(context) }
+            } catch (e: Exception) {
+                error = e.message ?: "Catalogue refresh failed."
+            } finally {
+                loading = false
+            }
+        }
+    }
 
     LaunchedEffect(selectedSource.id) {
         entries = emptyList()
+        targetEntries = emptyList()
         error = null
         if (selectedSource.canBrowse) {
             loading = true
             try {
-                entries = withContext(Dispatchers.IO) { SquigCatalogRepository.loadCatalogue(selectedSource) }
+                entries = withContext(Dispatchers.IO) {
+                    SquigCatalogRepository.loadCachedCatalogue(context, selectedSource)
+                }
+                targetEntries = withContext(Dispatchers.IO) {
+                    SquigCatalogRepository.loadCachedTargets(context, selectedSource)
+                }
+                val fetchedEntries = withContext(Dispatchers.IO) {
+                    SquigCatalogRepository.refreshCatalogue(context, selectedSource)
+                }
+                entries = fetchedEntries
             } catch (e: Exception) {
                 error = e.message ?: "Catalogue unavailable."
             } finally {
@@ -218,19 +431,22 @@ fun SquigCatalogScreen(
         }
     }
 
-    val filtered = remember(entries, search) {
+    val filteredMeasurements = remember(entries, search) {
         if (search.isBlank()) entries else entries.filter {
             it.brand.contains(search, true) || it.model.contains(search, true)
         }
+    }
+    val filteredTargets = remember(targetEntries, search) {
+        if (search.isBlank()) targetEntries else targetEntries.filter { it.name.contains(search, true) }
     }
 
     Column(
         Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text("Online measurement catalogue", style = MaterialTheme.typography.headlineSmall)
+        Text("Online measurement library", style = MaterialTheme.typography.headlineSmall)
         Text(
-            "Choose a measurement source. Results stay attributed to that source because measurement rigs and targets differ.",
+            "Catalogues are cached locally. Measurement and target files download only when added, then remain available offline.",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall
         )
@@ -247,34 +463,62 @@ fun SquigCatalogScreen(
             Card {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(selectedSource.description, style = MaterialTheme.typography.bodyMedium)
-                    Text("This source is listed separately because it does not expose the standard Squiglink phone_book.json catalogue. Open its own graph database to browse its measurements.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        "This source does not expose the supported phone_book.json format. It is listed as an external graph, not as an importable catalogue.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     Button(onClick = {
                         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(selectedSource.baseUrl)))
                     }) { Text("Open ${selectedSource.name}") }
                 }
             }
         } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = selectedTab == CatalogTab.MEASUREMENTS,
+                    onClick = { selectedTab = CatalogTab.MEASUREMENTS; refresh(selectedSource) },
+                    label = { Text("Measurements") }
+                )
+                FilterChip(
+                    selected = selectedTab == CatalogTab.TARGETS,
+                    onClick = { selectedTab = CatalogTab.TARGETS; refresh(selectedSource) },
+                    label = { Text("Targets") }
+                )
+            }
             OutlinedTextField(
                 value = search,
                 onValueChange = { search = it },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
-                label = { Text("Search brand or model") }
+                label = { Text(if (selectedTab == CatalogTab.MEASUREMENTS) "Search brand or model" else "Search target") }
             )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(
+                    "${if (selectedTab == CatalogTab.MEASUREMENTS) filteredMeasurements.size else filteredTargets.size} entries · ${selectedSource.name}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedButton(
+                    onClick = { refresh(selectedSource) },
+                    enabled = !loading
+                ) { Text("Refresh") }
+            }
             Text(
-                if (loading) "Loading catalogue…" else "${filtered.size} models · ${selectedSource.name}",
-                style = MaterialTheme.typography.labelMedium,
+                "Offline library: ${stats.measurementCount} measurement files · ${stats.targetCount} target files · ${stats.totalBytes / 1024} KB",
+                style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             if (loading) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) { CircularProgressIndicator() }
-            } else {
+            } else if (selectedTab == CatalogTab.MEASUREMENTS) {
                 LazyColumn(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(filtered, key = { it.sourceId + it.fileName + it.model }) { entry ->
+                    items(filteredMeasurements, key = { it.sourceId + it.fileName + it.model }) { entry ->
+                        val downloaded = SquigCatalogRepository.isMeasurementDownloaded(context, selectedSource, entry)
                         Card {
                             Row(
                                 Modifier.fillMaxWidth().padding(12.dp),
@@ -283,6 +527,7 @@ fun SquigCatalogScreen(
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(entry.model, style = MaterialTheme.typography.titleSmall)
                                     Text(entry.brand, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    if (downloaded) Text("Available offline", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
                                 }
                                 Button(
                                     enabled = importing == null,
@@ -291,20 +536,68 @@ fun SquigCatalogScreen(
                                         scope.launch {
                                             try {
                                                 val curves = withContext(Dispatchers.IO) {
-                                                    SquigCatalogRepository.loadMeasurement(selectedSource, entry)
+                                                    SquigCatalogRepository.loadMeasurement(context, selectedSource, entry)
                                                 }
                                                 onImported(curves)
+                                                stats = withContext(Dispatchers.IO) { SquigLocalRepository.stats(context) }
                                             } catch (e: Exception) {
-                                                error = e.message ?: "Could not import this measurement."
+                                                error = e.message ?: "Could not load this measurement."
                                             } finally {
                                                 importing = null
                                             }
                                         }
                                     }
-                                ) {
-                                    Text(if (importing == entry.fileName) "Loading…" else "Add")
-                                }
+                                ) { Text(if (importing == entry.fileName) "Loading…" else if (downloaded) "Load" else "Add") }
                             }
+                        }
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(filteredTargets, key = { it.sourceId + it.fileName }) { entry ->
+                        val downloaded = SquigCatalogRepository.isTargetDownloaded(context, selectedSource, entry)
+                        Card {
+                            Row(
+                                Modifier.fillMaxWidth().padding(12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(entry.name, style = MaterialTheme.typography.titleSmall)
+                                    Text(entry.fileName, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    if (downloaded) Text("Available offline", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
+                                }
+                                Button(
+                                    enabled = importing == null,
+                                    onClick = {
+                                        importing = entry.fileName
+                                        scope.launch {
+                                            try {
+                                                val curve = withContext(Dispatchers.IO) {
+                                                    SquigCatalogRepository.loadTarget(context, selectedSource, entry)
+                                                }
+                                                onTargetImported(curve)
+                                                stats = withContext(Dispatchers.IO) { SquigLocalRepository.stats(context) }
+                                            } catch (e: Exception) {
+                                                error = e.message ?: "Could not load this target."
+                                            } finally {
+                                                importing = null
+                                            }
+                                        }
+                                    }
+                                ) { Text(if (importing == entry.fileName) "Loading…" else if (downloaded) "Load" else "Add") }
+                            }
+                        }
+                    }
+                    if (filteredTargets.isEmpty()) {
+                        item {
+                            Text(
+                                "No target manifest was discovered for this source. Refreshing cannot invent a target list; use Import target for a local TXT/CSV file.",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodySmall
+                            )
                         }
                     }
                 }
