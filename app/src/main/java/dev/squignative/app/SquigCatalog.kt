@@ -124,7 +124,10 @@ object SquigCatalogRepository {
             }
         }
         return entries.distinctBy { it.brand + "|" + it.model + "|" + it.fileName }
-            .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.brand }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.model })
+            .sortedWith(Comparator { a, b ->
+                val brandOrder = a.brand.compareTo(b.brand, ignoreCase = true)
+                if (brandOrder != 0) brandOrder else a.model.compareTo(b.model, ignoreCase = true)
+            })
     }
 
     fun loadMeasurement(source: SquigCatalogSource, entry: SquigCatalogEntry): List<ResponseCurve> {
