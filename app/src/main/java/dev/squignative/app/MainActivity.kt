@@ -76,7 +76,8 @@ private enum class PrimaryTab(val title: String) {
 private enum class ActiveSheet {
     NONE,
     LIBRARY,
-    SETTINGS
+    SETTINGS,
+    CATALOG
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -263,7 +264,8 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
                         onImport = requestImport,
                         onCurveChange = ::updateCurve,
                         onDelete = ::deleteCurve,
-                        onFabCollapseChange = { isFabCollapsed = it }
+                        onFabCollapseChange = { isFabCollapsed = it },
+                        onBrowseCatalog = { activeSheet = ActiveSheet.CATALOG }
                     )
                     PrimaryTab.TARGET -> TargetScreen(
                         externalSaveTrigger = saveTargetTrigger,
@@ -292,6 +294,12 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
                             onCurveChange = ::updateCurve,
                             onDelete = ::deleteCurve
                         )
+                        ActiveSheet.CATALOG -> SquigCatalogScreen { imported ->
+                            imported.forEach(::addCurve)
+                            status = "Added ${imported.size} measurement curve(s) from the online catalogue."
+                            activeSheet = ActiveSheet.NONE
+                            tabIndex = 0
+                        }
                         ActiveSheet.SETTINGS -> SettingsScreen(
                             themeMode = settings.themeMode,
                             onThemeModeChange = { updateSettings(settings.copy(themeMode = it)) },
