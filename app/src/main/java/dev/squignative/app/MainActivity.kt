@@ -294,12 +294,20 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
                             onCurveChange = ::updateCurve,
                             onDelete = ::deleteCurve
                         )
-                        ActiveSheet.CATALOG -> SquigCatalogScreen { imported ->
-                            imported.forEach(::addCurve)
-                            status = "Added ${imported.size} measurement curve(s) from the online catalogue."
-                            activeSheet = ActiveSheet.NONE
-                            tabIndex = 0
-                        }
+                        ActiveSheet.CATALOG -> SquigCatalogScreen(
+                            onImported = { imported ->
+                                imported.forEach(::addCurve)
+                                status = "Added ${imported.size} measurement curve(s) from the online catalogue."
+                                activeSheet = ActiveSheet.NONE
+                                tabIndex = 0
+                            },
+                            onTargetImported = { imported ->
+                                addCurve(imported)
+                                status = "Added target: ${imported.name}. It is now available in Graph and EQ."
+                                activeSheet = ActiveSheet.NONE
+                                tabIndex = 0
+                            }
+                        )
                         ActiveSheet.SETTINGS -> SettingsScreen(
                             themeMode = settings.themeMode,
                             onThemeModeChange = { updateSettings(settings.copy(themeMode = it)) },
