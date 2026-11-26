@@ -37,7 +37,15 @@ fun EqScreen(
 ) {
     val context = LocalContext.current
     val measurements = remember(curves) { curves.filter { it.kind == CurveKind.MEASUREMENT } }
-    val targets = remember(curves) { curves.filter { it.kind == CurveKind.TARGET } }
+    val targets = remember(curves) {
+        curves.filter { it.kind == CurveKind.TARGET } + curves.filter { it.kind == CurveKind.MEASUREMENT }.map { curve ->
+            curve.copy(
+                kind = CurveKind.TARGET,
+                id = "measurement-reference-${curve.id}",
+                source = "${curve.source} · measurement reference"
+            )
+        }
+    }
 
     var selectedMeasurementId by remember { mutableStateOf<String?>(null) }
     var selectedTargetId by remember { mutableStateOf<String?>(null) }
@@ -128,7 +136,7 @@ fun EqScreen(
 
                 Text("Target", style = MaterialTheme.typography.labelLarge)
                 if (targets.isEmpty()) {
-                    Text("Generate or import a target first.", style = MaterialTheme.typography.bodySmall)
+                    Text("Choose a saved target or use any imported measurement as the reference curve.", style = MaterialTheme.typography.bodySmall)
                 } else {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         targets.forEach { item ->
