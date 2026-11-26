@@ -1,7 +1,7 @@
 package dev.squignative.app
 
-import android.content.Context
-import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -41,6 +41,7 @@ fun EqScreen(
 
     var selectedMeasurementId by remember { mutableStateOf<String?>(null) }
     var selectedTargetId by remember { mutableStateOf<String?>(null) }
+    var pendingDocumentText by remember { mutableStateOf("") }
 
     val measurement = measurements.firstOrNull { it.id == selectedMeasurementId }
         ?: measurements.firstOrNull { it.visible }
@@ -53,9 +54,45 @@ fun EqScreen(
         if (measurement != null && target != null) EqGenerator.generate(measurement, target) else null
     }
 
+    val saveDocument = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                val output = context.contentResolver.openOutputStream(uri)
+                    ?: error("Could not open the selected destination.")
+                output.bufferedWriter(Charsets.UTF_8).use { it.write(pendingDocumentText) }
+            }.onFailure {
+                android.widget.Toast.makeText(
+                    context,
+                    "Export failed: ${it.message ?: "unknown error"}",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+            }.onSuccess {
+                android.widget.Toast.makeText(context, "EQ template saved.", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun export(destination: EqExportTarget) {
+        val currentMeasurement = measurement ?: return
+        val currentTarget = target ?: return
+        val currentResult = result ?: return
+        val document = EqExportEngine.create(destination, currentMeasurement, currentTarget, currentResult)
+        pendingDocumentText = buildString {
+            append(document.text)
+            if (document.warnings.isNotEmpty()) {
+                appendLine()
+                appendLine("# Compatibility notes")
+                document.warnings.forEach { appendLine("# $it") }
+            }
+        }
+        saveDocument.launch(destination.fileName)
+    }
+
     LaunchedEffect(externalExportTrigger) {
         if (externalExportTrigger > 0 && result != null) {
-            shareText(context, EqGenerator.parametricText(result), "Export parametric EQ")
+            export(EqExportTarget.MOONDROP_LINK)
         }
     }
 
@@ -68,7 +105,7 @@ fun EqScreen(
     ) {
         Text("EQ studio", style = MaterialTheme.typography.headlineSmall)
         Text(
-            "10-band digital biquad peaking EQ solved against your selected target.",
+            "Generate a correction for the selected measurement and target, then export it for a companion app.",
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
@@ -134,30 +171,33 @@ fun EqScreen(
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = { shareText(context, EqGenerator.parametricText(result), "Export parametric EQ") },
-                    modifier = Modifier.weight(1f)
-                ) { Text("Export PEQ") }
-                Button(
-                    onClick = {
-                        shareText(
-                            context,
-                            EqGenerator.graphicEqText(measurement, target),
-                            "Export GraphicEQ"
-                        )
-                    },
-                    modifier = Modifier.weight(1f)
-                ) { Text("Export GraphicEQ") }
+            Card {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Export templates", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Save each destination's template as a .txt file. Fixed-band exports are approximate and include compatibility notes.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Button(
+                        onClick = { export(EqExportTarget.MOONDROP_LINK) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Save Moondrop Link PEQ") }
+                    OutlinedButton(
+                        onClick = { export(EqExportTarget.ROSELINK_OTHER) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Save RoseLink · Other RoseSelsa model") }
+                    OutlinedButton(
+                        onClick = { export(EqExportTarget.JBL_TUNE_520BT) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Save JBL Tune 520BT values") }
+                }
             }
+        } else {
+            Text(
+                "Select at least one measurement and one target to generate an export.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
-}
-
-private fun shareText(context: Context, text: String, title: String) {
-    val intent = Intent(Intent.ACTION_SEND).apply {
-        type = "text/plain"
-        putExtra(Intent.EXTRA_TEXT, text)
-    }
-    context.startActivity(Intent.createChooser(intent, title))
 }

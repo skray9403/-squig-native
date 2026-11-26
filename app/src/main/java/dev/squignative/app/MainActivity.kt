@@ -98,10 +98,12 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
 
     val curves = remember { mutableStateListOf<ResponseCurve>() }
     var curvesLoaded by remember { mutableStateOf(false) }
+    var repositoryStats by remember { mutableStateOf(LocalRepositoryStats(0, 0, 0)) }
 
     LaunchedEffect(Unit) {
         val stored = CurveStore.loadCurves(context)
         if (stored.isEmpty()) curves.addAll(DemoData.samples()) else curves.addAll(stored)
+        repositoryStats = withContext(Dispatchers.IO) { SquigLocalRepository.stats(context) }
         curvesLoaded = true
     }
 
@@ -294,12 +296,26 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
                             onCurveChange = ::updateCurve,
                             onDelete = ::deleteCurve
                         )
-                        ActiveSheet.CATALOG -> SquigCatalogScreen { imported ->
-                            imported.forEach(::addCurve)
-                            status = "Added ${imported.size} measurement curve(s) from the online catalogue."
-                            activeSheet = ActiveSheet.NONE
-                            tabIndex = 0
-                        }
+                        ActiveSheet.CATALOG -> SquigCatalogScreen(
+                            onImported = { imported ->
+                                imported.forEach(::addCurve)
+                                status = "Added ${imported.size} measurement curve(s) from the online catalogue."
+                                scope.launch {
+                                    repositoryStats = withContext(Dispatchers.IO) { SquigLocalRepository.stats(context) }
+                                }
+                                activeSheet = ActiveSheet.NONE
+                                tabIndex = 0
+                            },
+                            onTargetImported = { imported ->
+                                addCurve(imported)
+                                status = "Added target: ${imported.name}. It is now available in Graph and EQ."
+                                scope.launch {
+                                    repositoryStats = withContext(Dispatchers.IO) { SquigLocalRepository.stats(context) }
+                                }
+                                activeSheet = ActiveSheet.NONE
+                                tabIndex = 0
+                            }
+                        )
                         ActiveSheet.SETTINGS -> SettingsScreen(
                             themeMode = settings.themeMode,
                             onThemeModeChange = { updateSettings(settings.copy(themeMode = it)) },
@@ -309,6 +325,14 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
                             onSmoothingChange = { updateSettings(settings.copy(smoothing = it)) },
                             normalized = settings.normalized,
                             onNormalizedChange = { updateSettings(settings.copy(normalized = it)) },
+                            repositoryStats = repositoryStats,
+                            onClearRepository = {
+                                scope.launch {
+                                    withContext(Dispatchers.IO) { SquigLocalRepository.clearDownloadedAssets(context) }
+                                    repositoryStats = withContext(Dispatchers.IO) { SquigLocalRepository.stats(context) }
+                                    status = "Downloaded source files cleared. Imported curves remain in the local curve library."
+                                }
+                            },
                             onResetDemoData = {
                                 curves.clear()
                                 curves.addAll(DemoData.samples())
