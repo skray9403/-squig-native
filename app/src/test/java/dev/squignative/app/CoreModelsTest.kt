@@ -3,7 +3,8 @@ package dev.squignative.app
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.ln
 
 class CoreModelsTest {
     @Test
@@ -45,7 +46,11 @@ class CoreModelsTest {
         assertTrue(peq.filters.isNotEmpty())
         assertTrue(peq.rmsErrorAfterDb < peq.rmsErrorBeforeDb)
         assertTrue(peq.preampDb <= 0.0)
-        assertTrue(abs(peq.preampDb) >= (peq.filters.maxOfOrNull { it.gainDb } ?: 0.0) - 0.1)
+        val maxPostPreampDb = (0 until 240).maxOf { i ->
+            val f = 20.0 * exp(i.toDouble() / 239.0 * ln(20000.0 / 20.0))
+            peq.preampDb + EqGenerator.combinedResponseDb(f, peq.filters)
+        }
+        assertTrue("Expected combined EQ + preamp <= 0.05 dB, got $maxPostPreampDb", maxPostPreampDb <= 0.05)
     }
 
     @Test
