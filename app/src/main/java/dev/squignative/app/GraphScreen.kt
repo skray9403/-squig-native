@@ -102,6 +102,13 @@ fun GraphScreen(
     }
 
     val curvePalette = LocalCurvePalette.current
+    val curveColorMap = remember(curves, curvePalette) {
+        var mIdx = 0
+        curves.associate { c ->
+            c.id to if (c.kind == CurveKind.TARGET) curvePalette.target
+            else curvePalette.measurements[mIdx++ % curvePalette.measurements.size]
+        }
+    }
     var smoothingMenuOpen by remember { mutableStateOf(false) }
     val activeSmoothing = remember(smoothing) { nearestSmoothingPreset(smoothing) }
 
@@ -117,7 +124,9 @@ fun GraphScreen(
             curves = curves.filter { it.visible },
             smoothing = smoothing,
             normalized = normalized,
-            chartHeight = 236.dp
+            chartHeight = 236.dp,
+            colorMap = curveColorMap,
+            headerLabel = if (normalized) "500 Hz normalized · Drag to inspect" else "Raw SPL · Drag to inspect"
         )
 
         // Compact M3 Expressive control pills
@@ -243,7 +252,7 @@ fun GraphScreen(
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 curves.forEachIndexed { index, curve ->
-                    val accent = curvePalette.colorFor(curve)
+                    val accent = curveColorMap[curve.id] ?: curvePalette.colorFor(curve)
                     CurveListRow(
                         curve = curve,
                         accentColor = accent,
@@ -256,7 +265,7 @@ fun GraphScreen(
         }
 
         // Clear space for floating bottom dock
-        Spacer(Modifier.height(92.dp))
+        Spacer(Modifier.height(108.dp))
     }
 }
 
@@ -301,17 +310,48 @@ private fun CurveListRow(
                     .padding(horizontal = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Text(
-                    text = curve.name,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                val channelTag = when {
+                    curve.name.endsWith(" · L") -> "L"
+                    curve.name.endsWith(" · R") -> "R"
+                    else -> null
+                }
+                val displayName = if (channelTag != null) curve.name.dropLast(4) else curve.name
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = displayName,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (channelTag != null) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest
+                        ) {
+                            Text(
+                                text = channelTag,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                }
+                val cleanSource = curve.source
+                    .removePrefix("Target · ")
+                    .removePrefix("Measurement · ")
+                    .substringBefore(" · data/")
                 val subtitle = buildString {
                     append(if (curve.kind == CurveKind.TARGET) "Target" else "Measurement")
-                    append(" · ")
-                    append(curve.source)
+                    if (cleanSource.isNotBlank()) {
+                        append(" · ")
+                        append(cleanSource)
+                    }
                     if (curve.synthetic) append(" · Demo")
                 }
                 Text(
@@ -367,6 +407,7 @@ fun ResponseChart(
     smoothing: Float,
     normalized: Boolean,
     chartHeight: Dp = 220.dp,
+    colorMap: Map<String, Color>? = null,
     headerLabel: String? = null,
     badgeLabel: String? = null,
     badgeIsTertiary: Boolean = false,
@@ -378,11 +419,17 @@ fun ResponseChart(
     val curvePalette = LocalCurvePalette.current
     var inspectFreqHz by remember { mutableStateOf<Double?>(null) }
 
-    val processedCurves = remember(curves, smoothing, normalized, curvePalette) {
+    val processedCurves = remember(curves, smoothing, normalized, curvePalette, colorMap) {
+        var mIdx = 0
         curves.map { curve ->
             val raw = if (normalized) CurveMath.normalizeAt(curve.points) else curve.points
             val smoothed = CurveMath.smooth(raw, smoothing)
-            Triple(curve, smoothed, curvePalette.colorFor(curve))
+            val color = colorMap?.get(curve.id) ?: if (curve.kind == CurveKind.TARGET) {
+                curvePalette.target
+            } else {
+                curvePalette.measurements[mIdx++ % curvePalette.measurements.size]
+            }
+            Triple(curve, smoothed, color)
         }
     }
 

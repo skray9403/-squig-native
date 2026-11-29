@@ -3,17 +3,25 @@ package dev.squignative.app
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.Settings
@@ -22,13 +30,13 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -39,6 +47,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -47,8 +56,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -119,8 +131,8 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
     var overlayRoute by rememberSaveable { mutableStateOf(OverlayRoute.NONE) }
     var importAsTarget by rememberSaveable { mutableStateOf(false) }
     var isFabCollapsed by remember { mutableStateOf(false) }
+    var predictiveBackProgress by remember { mutableFloatStateOf(0f) }
 
-    // Hoisted EQ selections so switching tabs preserves state
     var selectedEqMeasurementId by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedEqTargetId by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -236,11 +248,20 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
         }
     }
 
-    BackHandler(enabled = overlayRoute != OverlayRoute.NONE || tabIndex != 0) {
-        if (overlayRoute != OverlayRoute.NONE) {
-            overlayRoute = OverlayRoute.NONE
-        } else {
-            tabIndex = 0
+    // Native Android Predictive Back gesture with live 1:1 scale & corner morph
+    PredictiveBackHandler(enabled = overlayRoute != OverlayRoute.NONE || tabIndex != 0) { progressFlow ->
+        try {
+            progressFlow.collect { backEvent ->
+                predictiveBackProgress = backEvent.progress
+            }
+            predictiveBackProgress = 0f
+            if (overlayRoute != OverlayRoute.NONE) {
+                overlayRoute = OverlayRoute.NONE
+            } else {
+                tabIndex = 0
+            }
+        } catch (_: CancellationException) {
+            predictiveBackProgress = 0f
         }
     }
 
@@ -252,152 +273,202 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
     }
 
     ExpressiveNativeTheme(darkTheme = darkTheme, dynamicColor = settings.dynamicColor) {
-        when (overlayRoute) {
-            OverlayRoute.ADD_CURVE -> {
-                SquigCatalogScreen(
-                    onImported = { imported ->
-                        imported.forEach(::addCurve)
-                        scope.launch {
-                            repositoryStats = withContext(Dispatchers.IO) { SquigLocalRepository.stats(context) }
+        val backScale = 1f - (predictiveBackProgress * 0.10f)
+        val backCorner = (predictiveBackProgress * 28f).dp
+
+        AnimatedContent(
+            targetState = overlayRoute,
+            transitionSpec = {
+                if (targetState != OverlayRoute.NONE) {
+                    (slideInVertically(tween(260)) { it / 8 } + fadeIn(tween(220))) togetherWith
+                        fadeOut(tween(180))
+                } else {
+                    fadeIn(tween(220)) togetherWith
+                        (slideOutVertically(tween(240)) { it / 8 } + fadeOut(tween(180)))
+                }
+            },
+            label = "root_overlay_transition"
+        ) { route ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        if (route != OverlayRoute.NONE && predictiveBackProgress > 0f) {
+                            scaleX = backScale
+                            scaleY = backScale
                         }
-                    },
-                    onTargetImported = { imported ->
-                        addCurve(imported)
-                        scope.launch {
-                            repositoryStats = withContext(Dispatchers.IO) { SquigLocalRepository.stats(context) }
-                        }
-                    },
-                    onImportLocal = requestImport,
-                    onClose = {
-                        overlayRoute = OverlayRoute.NONE
-                        tabIndex = 0
                     }
-                )
-            }
-            OverlayRoute.SETTINGS -> {
-                SettingsScreen(
-                    themeMode = settings.themeMode,
-                    onThemeModeChange = { updateSettings(settings.copy(themeMode = it)) },
-                    dynamicColor = settings.dynamicColor,
-                    onDynamicColorChange = { updateSettings(settings.copy(dynamicColor = it)) },
-                    repositoryStats = repositoryStats,
-                    onClearRepository = {
-                        scope.launch {
-                            withContext(Dispatchers.IO) { SquigLocalRepository.clearDownloadedAssets(context) }
-                            repositoryStats = withContext(Dispatchers.IO) { SquigLocalRepository.stats(context) }
-                            showMessage("Offline cache cleared.")
-                        }
-                    },
-                    onResetDemoData = {
-                        curves.clear()
-                        curves.addAll(DemoData.samples())
-                        persistCurves()
-                        overlayRoute = OverlayRoute.NONE
-                        tabIndex = 0
-                        showMessage("Restored synthetic demo curves.")
-                    },
-                    onBack = { overlayRoute = OverlayRoute.NONE }
-                )
-            }
-            OverlayRoute.NONE -> {
-                Scaffold(
-                    modifier = Modifier.fillMaxSize(),
-                    containerColor = MaterialTheme.colorScheme.background,
-                    snackbarHost = { SnackbarHost(snackbarHostState) },
-                    topBar = {
-                        TopAppBar(
-                            title = {
-                                Text(
-                                    text = currentTab.topBarTitle,
-                                    style = MaterialTheme.typography.headlineMedium
-                                )
-                            },
-                            actions = {
-                                if (currentTab == PrimaryTab.TARGET) {
-                                    Button(
-                                        onClick = { saveTargetTrigger += 1 },
-                                        shape = CircleShape,
-                                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
-                                        modifier = Modifier.padding(end = 12.dp)
-                                    ) {
-                                        Text("Save")
-                                    }
-                                } else {
-                                    FilledTonalIconButton(
-                                        onClick = { overlayRoute = OverlayRoute.SETTINGS },
-                                        modifier = Modifier.padding(end = 10.dp),
-                                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                                            contentColor = MaterialTheme.colorScheme.onSurface
-                                        )
-                                    ) {
-                                        Icon(Icons.Filled.Settings, contentDescription = "Settings")
-                                    }
+                    .clip(RoundedCornerShape(if (route != OverlayRoute.NONE) backCorner else 0.dp))
+            ) {
+                when (route) {
+                    OverlayRoute.ADD_CURVE -> {
+                        SquigCatalogScreen(
+                            enabledSourceIds = settings.enabledSourceIds,
+                            onImported = { imported ->
+                                imported.forEach(::addCurve)
+                                scope.launch {
+                                    repositoryStats = withContext(Dispatchers.IO) { SquigLocalRepository.stats(context) }
                                 }
                             },
-                            colors = TopAppBarDefaults.topAppBarColors(
-                                containerColor = MaterialTheme.colorScheme.background
-                            )
-                        )
-                    },
-                    bottomBar = {
-                        FloatingMorphingNavigationDock(
-                            destinations = listOf(
-                                MorphNavDestination("graph", "Graph", Icons.Filled.ShowChart),
-                                MorphNavDestination("target", "Target", Icons.Filled.Tune),
-                                MorphNavDestination("eq", "EQ", Icons.Filled.Equalizer)
-                            ),
-                            selectedIndex = tabIndex,
-                            onSelectIndex = {
-                                tabIndex = it
-                                isFabCollapsed = false
+                            onTargetImported = { imported ->
+                                addCurve(imported)
+                                scope.launch {
+                                    repositoryStats = withContext(Dispatchers.IO) { SquigLocalRepository.stats(context) }
+                                }
                             },
-                            isFabCollapsed = isFabCollapsed,
-                            fabLabel = fabLabel,
-                            fabIcon = fabIcon,
-                            onFabClick = fabAction
+                            onImportLocal = requestImport,
+                            onOpenSettings = { overlayRoute = OverlayRoute.SETTINGS },
+                            onClose = {
+                                overlayRoute = OverlayRoute.NONE
+                                tabIndex = 0
+                            }
                         )
                     }
-                ) { padding ->
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(top = padding.calculateTopPadding())
-                    ) {
-                        when (currentTab) {
-                            PrimaryTab.GRAPH -> GraphScreen(
-                                curves = curves.toList(),
-                                smoothing = settings.smoothing,
-                                onSmoothingChange = { updateSettings(settings.copy(smoothing = it)) },
-                                normalized = settings.normalized,
-                                onNormalizedChange = { updateSettings(settings.copy(normalized = it)) },
-                                onCurveChange = ::updateCurve,
-                                onDelete = ::deleteCurveWithUndo,
-                                onAddCurve = { overlayRoute = OverlayRoute.ADD_CURVE },
-                                onFabCollapseChange = { isFabCollapsed = it }
-                            )
-                            PrimaryTab.TARGET -> TargetScreen(
-                                referenceMeasurement = curves.firstOrNull {
-                                    it.kind == CurveKind.MEASUREMENT && it.visible
-                                },
-                                externalSaveTrigger = saveTargetTrigger,
-                                onSaveTarget = {
-                                    addCurve(it)
-                                    tabIndex = 0
-                                    showMessage("Saved target: ${it.name}")
-                                },
-                                onFabCollapseChange = { isFabCollapsed = it }
-                            )
-                            PrimaryTab.EQ -> EqScreen(
-                                curves = curves.toList(),
-                                selectedMeasurementId = selectedEqMeasurementId,
-                                onSelectMeasurementId = { selectedEqMeasurementId = it },
-                                selectedTargetId = selectedEqTargetId,
-                                onSelectTargetId = { selectedEqTargetId = it },
-                                externalCopyTrigger = copyEqTrigger,
-                                onShowMessage = ::showMessage,
-                                onFabCollapseChange = { isFabCollapsed = it }
-                            )
+                    OverlayRoute.SETTINGS -> {
+                        SettingsScreen(
+                            themeMode = settings.themeMode,
+                            onThemeModeChange = { updateSettings(settings.copy(themeMode = it)) },
+                            dynamicColor = settings.dynamicColor,
+                            onDynamicColorChange = { updateSettings(settings.copy(dynamicColor = it)) },
+                            enabledSourceIds = settings.enabledSourceIds,
+                            onEnabledSourceIdsChange = { updateSettings(settings.copy(enabledSourceIds = it)) },
+                            repositoryStats = repositoryStats,
+                            onClearRepository = {
+                                scope.launch {
+                                    withContext(Dispatchers.IO) { SquigLocalRepository.clearDownloadedAssets(context) }
+                                    repositoryStats = withContext(Dispatchers.IO) { SquigLocalRepository.stats(context) }
+                                    showMessage("Offline cache cleared.")
+                                }
+                            },
+                            onResetDemoData = {
+                                curves.clear()
+                                curves.addAll(DemoData.samples())
+                                persistCurves()
+                                overlayRoute = OverlayRoute.NONE
+                                tabIndex = 0
+                                showMessage("Restored synthetic demo curves.")
+                            },
+                            onBack = { overlayRoute = OverlayRoute.NONE }
+                        )
+                    }
+                    OverlayRoute.NONE -> {
+                        Scaffold(
+                            modifier = Modifier.fillMaxSize(),
+                            containerColor = MaterialTheme.colorScheme.background,
+                            snackbarHost = {
+                                SnackbarHost(snackbarHostState) { data ->
+                                    Snackbar(
+                                        snackbarData = data,
+                                        shape = RoundedCornerShape(16.dp),
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                                    )
+                                }
+                            },
+                            topBar = {
+                                TopAppBar(
+                                    title = {
+                                        AnimatedContent(
+                                            targetState = currentTab.topBarTitle,
+                                            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                                            label = "topbar_title"
+                                        ) { title ->
+                                            Text(text = title, style = MaterialTheme.typography.headlineMedium)
+                                        }
+                                    },
+                                    actions = {
+                                        FilledTonalIconButton(
+                                            onClick = { overlayRoute = OverlayRoute.SETTINGS },
+                                            modifier = Modifier.padding(end = 10.dp),
+                                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                                contentColor = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        ) {
+                                            Icon(Icons.Filled.Settings, contentDescription = "Settings")
+                                        }
+                                    },
+                                    colors = TopAppBarDefaults.topAppBarColors(
+                                        containerColor = MaterialTheme.colorScheme.background
+                                    )
+                                )
+                            },
+                            bottomBar = {
+                                FloatingMorphingNavigationDock(
+                                    destinations = listOf(
+                                        MorphNavDestination("graph", "Graph", Icons.Filled.ShowChart),
+                                        MorphNavDestination("target", "Target", Icons.Filled.Tune),
+                                        MorphNavDestination("eq", "EQ", Icons.Filled.Equalizer)
+                                    ),
+                                    selectedIndex = tabIndex,
+                                    onSelectIndex = {
+                                        tabIndex = it
+                                        isFabCollapsed = false
+                                    },
+                                    isFabCollapsed = isFabCollapsed,
+                                    fabLabel = fabLabel,
+                                    fabIcon = fabIcon,
+                                    onFabClick = fabAction
+                                )
+                            }
+                        ) { padding ->
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(top = padding.calculateTopPadding())
+                                    .graphicsLayer {
+                                        if (tabIndex != 0 && predictiveBackProgress > 0f) {
+                                            scaleX = backScale
+                                            scaleY = backScale
+                                        }
+                                    }
+                            ) {
+                                AnimatedContent(
+                                    targetState = currentTab,
+                                    transitionSpec = {
+                                        val forward = targetState.ordinal > initialState.ordinal
+                                        val slideIn = slideInHorizontally(tween(240)) { if (forward) it / 8 else -it / 8 }
+                                        val slideOut = slideOutHorizontally(tween(200)) { if (forward) -it / 10 else it / 10 }
+                                        (slideIn + fadeIn(tween(220))) togetherWith (slideOut + fadeOut(tween(160)))
+                                    },
+                                    label = "primary_tab_transition"
+                                ) { tab ->
+                                    when (tab) {
+                                        PrimaryTab.GRAPH -> GraphScreen(
+                                            curves = curves.toList(),
+                                            smoothing = settings.smoothing,
+                                            onSmoothingChange = { updateSettings(settings.copy(smoothing = it)) },
+                                            normalized = settings.normalized,
+                                            onNormalizedChange = { updateSettings(settings.copy(normalized = it)) },
+                                            onCurveChange = ::updateCurve,
+                                            onDelete = ::deleteCurveWithUndo,
+                                            onAddCurve = { overlayRoute = OverlayRoute.ADD_CURVE },
+                                            onFabCollapseChange = { isFabCollapsed = it }
+                                        )
+                                        PrimaryTab.TARGET -> TargetScreen(
+                                            referenceMeasurement = curves.firstOrNull {
+                                                it.kind == CurveKind.MEASUREMENT && it.visible
+                                            },
+                                            externalSaveTrigger = saveTargetTrigger,
+                                            onSaveTarget = {
+                                                addCurve(it)
+                                                tabIndex = 0
+                                                showMessage("Saved target: ${it.name}")
+                                            },
+                                            onFabCollapseChange = { isFabCollapsed = it }
+                                        )
+                                        PrimaryTab.EQ -> EqScreen(
+                                            curves = curves.toList(),
+                                            selectedMeasurementId = selectedEqMeasurementId,
+                                            onSelectMeasurementId = { selectedEqMeasurementId = it },
+                                            selectedTargetId = selectedEqTargetId,
+                                            onSelectTargetId = { selectedEqTargetId = it },
+                                            externalCopyTrigger = copyEqTrigger,
+                                            onShowMessage = ::showMessage,
+                                            onFabCollapseChange = { isFabCollapsed = it }
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }

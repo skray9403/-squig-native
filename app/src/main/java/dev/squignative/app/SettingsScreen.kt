@@ -7,16 +7,21 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -36,6 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -45,6 +51,8 @@ fun SettingsScreen(
     onThemeModeChange: (ThemeMode) -> Unit,
     dynamicColor: Boolean,
     onDynamicColorChange: (Boolean) -> Unit,
+    enabledSourceIds: List<String>,
+    onEnabledSourceIdsChange: (List<String>) -> Unit,
     repositoryStats: LocalRepositoryStats = LocalRepositoryStats(0, 0, 0),
     onClearRepository: () -> Unit = {},
     onResetDemoData: () -> Unit = {},
@@ -52,6 +60,36 @@ fun SettingsScreen(
 ) {
     var confirmClear by remember { mutableStateOf(false) }
     var confirmReset by remember { mutableStateOf(false) }
+
+    // Ordered list: enabled sources in exact priority order, followed by disabled browsable sources
+    val browsableById = remember {
+        SquigCatalogSources.all.filter { it.canBrowse }.associateBy { it.id }
+    }
+    val orderedSources = remember(enabledSourceIds) {
+        val enabled = enabledSourceIds.mapNotNull { browsableById[it] }
+        val disabled = SquigCatalogSources.all.filter { it.canBrowse && it.id !in enabledSourceIds }
+        enabled + disabled
+    }
+
+    fun toggleSource(id: String, checked: Boolean) {
+        val next = if (checked) {
+            (enabledSourceIds + id).distinct()
+        } else {
+            enabledSourceIds.filterNot { it == id }
+        }
+        onEnabledSourceIdsChange(next)
+    }
+
+    fun movePriority(id: String, delta: Int) {
+        val idx = enabledSourceIds.indexOf(id)
+        if (idx < 0) return
+        val target = (idx + delta).coerceIn(0, enabledSourceIds.lastIndex)
+        if (target == idx) return
+        val mutable = enabledSourceIds.toMutableList()
+        val item = mutable.removeAt(idx)
+        mutable.add(target, item)
+        onEnabledSourceIdsChange(mutable)
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -151,7 +189,100 @@ fun SettingsScreen(
                 }
             }
 
-            // Section 2: Offline repository
+            // Section 2: Catalogue sources & search priority
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 8.dp, end = 4.dp, bottom = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Catalogue sources & priority",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "${enabledSourceIds.size} active",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Text(
+                    text = "Search scans enabled sources from #1 downward. Use arrows to reorder priority.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 8.dp, bottom = 6.dp)
+                )
+                orderedSources.forEachIndexed { index, source ->
+                    val enabledIdx = enabledSourceIds.indexOf(source.id)
+                    val isEnabled = enabledIdx >= 0
+                    Surface(
+                        shape = groupedItemShape(index, orderedSources.size),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = isEnabled,
+                                onCheckedChange = { toggleSource(source.id, it) }
+                            )
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(horizontal = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(1.dp)
+                            ) {
+                                Text(
+                                    text = if (isEnabled) "#${enabledIdx + 1} · ${source.name}" else source.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = if (isEnabled) MaterialTheme.colorScheme.onSurface
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = source.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (isEnabled) {
+                                IconButton(
+                                    onClick = { movePriority(source.id, -1) },
+                                    enabled = enabledIdx > 0,
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.KeyboardArrowUp,
+                                        contentDescription = "Move ${source.name} up"
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { movePriority(source.id, +1) },
+                                    enabled = enabledIdx < enabledSourceIds.lastIndex,
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.KeyboardArrowDown,
+                                        contentDescription = "Move ${source.name} down"
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Section 3: Offline repository
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
                     text = "Offline repository",
@@ -189,7 +320,7 @@ fun SettingsScreen(
                 }
             }
 
-            // Section 3: Curve library
+            // Section 4: Curve library
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
                     text = "Curve library",

@@ -45,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -97,9 +98,15 @@ fun FloatingMorphingNavigationDock(
         label = "dock_scroll_scale"
     )
 
+    val scrimColor = MaterialTheme.colorScheme.background
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(Color.Transparent, scrimColor.copy(alpha = 0.88f), scrimColor)
+                )
+            )
             .navigationBarsPadding()
             .padding(horizontal = 16.dp, vertical = 10.dp)
             .graphicsLayer {

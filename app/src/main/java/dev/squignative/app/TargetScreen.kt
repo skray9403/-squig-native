@@ -192,7 +192,7 @@ fun TargetScreen(
             )
         }
 
-        Spacer(Modifier.height(92.dp))
+        Spacer(Modifier.height(108.dp))
     }
 }
 

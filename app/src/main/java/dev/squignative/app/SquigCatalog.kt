@@ -44,6 +44,7 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -60,6 +61,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -122,6 +126,8 @@ object SquigCatalogSources {
         SquigCatalogSource("banbeucmas", "Banbeucmas", "https://banbeu.com/graph/tool/", cataloguePath = null, description = "External graph database"),
         SquigCatalogSource("hypethesonics", "HypetheSonics", "https://www.hypethesonics.com/iemdbc/", cataloguePath = null, description = "External IEM database")
     )
+    val defaultBrowsableIds: List<String> = all.filter { it.canBrowse }.map { it.id }
+    fun byId(id: String): SquigCatalogSource? = all.firstOrNull { it.id == id }
 }
 
 object SquigCatalogRepository {
@@ -396,23 +402,43 @@ object SquigCatalogRepository {
     }
 }
 
+private data class IndexedMeasurement(
+    val entry: SquigCatalogEntry,
+    val source: SquigCatalogSource,
+    val priority: Int,
+    val searchKey: String
+)
+
+private data class IndexedTarget(
+    val entry: SquigTargetEntry,
+    val source: SquigCatalogSource,
+    val priority: Int,
+    val searchKey: String
+)
+
+private fun normalizeSearchText(raw: String): String =
+    raw.lowercase().replace(Regex("[^a-z0-9]+"), " ").trim()
+
+private fun matchesTokens(haystack: String, tokens: List<String>): Boolean =
+    tokens.all { token -> haystack.contains(token) }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SquigCatalogScreen(
+    enabledSourceIds: List<String>,
     onImported: (List<ResponseCurve>) -> Unit,
     onTargetImported: (ResponseCurve) -> Unit,
     onImportLocal: (Boolean) -> Unit,
+    onOpenSettings: () -> Unit,
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var selectedSource by remember { mutableStateOf(SquigCatalogSources.all.first()) }
-    var sourceMenuOpen by remember { mutableStateOf(false) }
     var importMenuOpen by remember { mutableStateOf(false) }
     var selectedTab by remember { mutableStateOf(CatalogTab.MEASUREMENTS) }
     var search by remember { mutableStateOf("") }
-    var entries by remember { mutableStateOf<List<SquigCatalogEntry>>(emptyList()) }
-    var targetEntries by remember { mutableStateOf<List<SquigTargetEntry>>(emptyList()) }
+    var indexedMeasurements by remember { mutableStateOf<List<IndexedMeasurement>>(emptyList()) }
+    var indexedTargets by remember { mutableStateOf<List<IndexedTarget>>(emptyList()) }
     var downloadedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     var addedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     var addedCount by remember { mutableIntStateOf(0) }
@@ -421,92 +447,128 @@ fun SquigCatalogScreen(
     var error by remember { mutableStateOf<String?>(null) }
     var stats by remember { mutableStateOf(LocalRepositoryStats(0, 0, 0)) }
 
-    suspend fun computeDownloadedKeys(
-        source: SquigCatalogSource,
-        meas: List<SquigCatalogEntry>,
-        tgts: List<SquigTargetEntry>
-    ): Set<String> = withContext(Dispatchers.IO) {
-        buildSet {
-            meas.forEach { e ->
-                if (SquigCatalogRepository.isMeasurementDownloaded(context, source, e)) {
-                    add("m:${e.sourceId}:${e.fileName}")
-                }
-            }
-            tgts.forEach { t ->
-                if (SquigCatalogRepository.isTargetDownloaded(context, source, t)) {
-                    add("t:${t.sourceId}:${t.fileName}")
-                }
-            }
-        }
+    val activeSources = remember(enabledSourceIds) {
+        enabledSourceIds.mapNotNull { SquigCatalogSources.byId(it) }.filter { it.canBrowse }
     }
 
-    fun refresh(source: SquigCatalogSource, tab: CatalogTab = selectedTab) {
-        if (!source.canBrowse) return
+    suspend fun loadAllSources(forceNetwork: Boolean) {
+        if (activeSources.isEmpty()) {
+            indexedMeasurements = emptyList()
+            indexedTargets = emptyList()
+            return
+        }
         loading = true
         error = null
-        scope.launch {
-            try {
-                if (tab == CatalogTab.MEASUREMENTS) {
-                    entries = withContext(Dispatchers.IO) { SquigCatalogRepository.refreshCatalogue(context, source) }
-                } else {
-                    targetEntries = withContext(Dispatchers.IO) { SquigCatalogRepository.refreshTargets(context, source) }
+        try {
+            val (measList, tgtList, dlSet) = withContext(Dispatchers.IO) {
+                coroutineScope {
+                    val perSource = activeSources.mapIndexed { priority, source ->
+                        async {
+                            val cachedM = SquigCatalogRepository.loadCachedCatalogue(context, source)
+                            val meas = if (forceNetwork || cachedM.isEmpty()) {
+                                runCatching { SquigCatalogRepository.refreshCatalogue(context, source) }
+                                    .getOrDefault(cachedM)
+                            } else cachedM
+
+                            val cachedT = SquigCatalogRepository.loadCachedTargets(context, source)
+                            val tgts = if ((forceNetwork && selectedTab == CatalogTab.TARGETS) ||
+                                (selectedTab == CatalogTab.TARGETS && cachedT.isEmpty())
+                            ) {
+                                runCatching { SquigCatalogRepository.refreshTargets(context, source) }
+                                    .getOrDefault(cachedT)
+                            } else cachedT
+
+                            val dl = buildSet {
+                                meas.forEach { e ->
+                                    if (SquigCatalogRepository.isMeasurementDownloaded(context, source, e)) {
+                                        add("m:${e.sourceId}:${e.fileName}")
+                                    }
+                                }
+                                tgts.forEach { t ->
+                                    if (SquigCatalogRepository.isTargetDownloaded(context, source, t)) {
+                                        add("t:${t.sourceId}:${t.fileName}")
+                                    }
+                                }
+                            }
+                            Triple(
+                                meas.map { e ->
+                                    IndexedMeasurement(
+                                        entry = e,
+                                        source = source,
+                                        priority = priority,
+                                        searchKey = normalizeSearchText("${e.brand} ${e.model} ${source.name}")
+                                    )
+                                },
+                                tgts.map { t ->
+                                    IndexedTarget(
+                                        entry = t,
+                                        source = source,
+                                        priority = priority,
+                                        searchKey = normalizeSearchText("${t.name} ${t.fileName} ${source.name}")
+                                    )
+                                },
+                                dl
+                            )
+                        }
+                    }.awaitAll()
+
+                    val allM = perSource.flatMap { it.first }
+                    val allT = perSource.flatMap { it.second }
+                    val allDl = perSource.flatMap { it.third }.toSet()
+                    Triple(allM, allT, allDl)
                 }
-                downloadedKeys = computeDownloadedKeys(source, entries, targetEntries)
-                stats = withContext(Dispatchers.IO) { SquigLocalRepository.stats(context) }
-            } catch (e: Exception) {
-                error = e.message ?: "Catalogue refresh failed."
-            } finally {
-                loading = false
             }
+            indexedMeasurements = measList
+            indexedTargets = tgtList
+            downloadedKeys = dlSet
+            stats = withContext(Dispatchers.IO) { SquigLocalRepository.stats(context) }
+        } catch (e: Exception) {
+            error = e.message ?: "Catalogue sync failed."
+        } finally {
+            loading = false
         }
     }
 
-    LaunchedEffect(selectedSource.id) {
-        entries = emptyList()
-        targetEntries = emptyList()
-        downloadedKeys = emptySet()
-        error = null
-        stats = withContext(Dispatchers.IO) { SquigLocalRepository.stats(context) }
-        if (selectedSource.canBrowse) {
-            loading = true
-            try {
-                val cachedMeas = withContext(Dispatchers.IO) {
-                    SquigCatalogRepository.loadCachedCatalogue(context, selectedSource)
-                }
-                val cachedTgts = withContext(Dispatchers.IO) {
-                    SquigCatalogRepository.loadCachedTargets(context, selectedSource)
-                }
-                entries = cachedMeas
-                targetEntries = cachedTgts
-                downloadedKeys = computeDownloadedKeys(selectedSource, cachedMeas, cachedTgts)
-                // Only hit network automatically if the active tab has no cached entries yet
-                if (selectedTab == CatalogTab.MEASUREMENTS && cachedMeas.isEmpty()) {
-                    entries = withContext(Dispatchers.IO) {
-                        SquigCatalogRepository.refreshCatalogue(context, selectedSource)
-                    }
-                    downloadedKeys = computeDownloadedKeys(selectedSource, entries, targetEntries)
-                } else if (selectedTab == CatalogTab.TARGETS && cachedTgts.isEmpty()) {
-                    targetEntries = withContext(Dispatchers.IO) {
-                        SquigCatalogRepository.refreshTargets(context, selectedSource)
-                    }
-                    downloadedKeys = computeDownloadedKeys(selectedSource, entries, targetEntries)
-                }
-            } catch (e: Exception) {
-                error = e.message ?: "Catalogue unavailable."
-            } finally {
-                loading = false
-            }
+    LaunchedEffect(activeSources, selectedTab) {
+        loadAllSources(forceNetwork = false)
+    }
+
+    val queryTokens = remember(search) {
+        normalizeSearchText(search).split(" ").filter { it.isNotBlank() }
+    }
+
+    // Flexible multi-token search ordered strictly by Source Priority (#1 -> #2 -> #3...) then match score
+    val filteredMeasurements = remember(indexedMeasurements, queryTokens) {
+        if (queryTokens.isEmpty()) {
+            indexedMeasurements.take(250)
+        } else {
+            val firstToken = queryTokens.first()
+            indexedMeasurements
+                .asSequence()
+                .filter { matchesTokens(it.searchKey, queryTokens) }
+                .sortedWith(
+                    compareBy<IndexedMeasurement> { it.priority }
+                        .thenBy { if (it.searchKey.startsWith(firstToken)) 0 else 1 }
+                        .thenBy { it.entry.brand.lowercase() }
+                        .thenBy { it.entry.model.lowercase() }
+                )
+                .take(250)
+                .toList()
         }
     }
 
-    val filteredMeasurements = remember(entries, search) {
-        if (search.isBlank()) entries else entries.filter {
-            it.brand.contains(search, ignoreCase = true) || it.model.contains(search, ignoreCase = true)
-        }
-    }
-    val filteredTargets = remember(targetEntries, search) {
-        if (search.isBlank()) targetEntries else targetEntries.filter {
-            it.name.contains(search, ignoreCase = true)
+    val filteredTargets = remember(indexedTargets, queryTokens) {
+        if (queryTokens.isEmpty()) {
+            indexedTargets
+        } else {
+            indexedTargets
+                .asSequence()
+                .filter { matchesTokens(it.searchKey, queryTokens) }
+                .sortedWith(
+                    compareBy<IndexedTarget> { it.priority }
+                        .thenBy { it.entry.name.lowercase() }
+                )
+                .toList()
         }
     }
 
@@ -608,57 +670,90 @@ fun SquigCatalogScreen(
                 .padding(horizontal = 16.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Compact 19-source dropdown selector (replaces 19 wrapping chips)
-            ExposedDropdownMenuBox(
-                expanded = sourceMenuOpen,
-                onExpandedChange = { sourceMenuOpen = it },
-                modifier = Modifier.fillMaxWidth()
+            // Measurements | Targets SegmentedButtonRow
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                SegmentedButton(
+                    selected = selectedTab == CatalogTab.MEASUREMENTS,
+                    onClick = { selectedTab = CatalogTab.MEASUREMENTS },
+                    shape = SegmentedButtonDefaults.itemShape(0, 2)
+                ) { Text("Measurements") }
+                SegmentedButton(
+                    selected = selectedTab == CatalogTab.TARGETS,
+                    onClick = { selectedTab = CatalogTab.TARGETS },
+                    shape = SegmentedButtonDefaults.itemShape(1, 2)
+                ) { Text("Targets") }
+            }
+
+            // Flexible multi-token search across all prioritized sources
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 OutlinedTextField(
-                    value = selectedSource.name,
-                    onValueChange = {},
-                    readOnly = true,
+                    value = search,
+                    onValueChange = { search = it },
+                    modifier = Modifier.weight(1f),
                     singleLine = true,
-                    label = { Text("Database source (${SquigCatalogSources.all.size})") },
-                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = sourceMenuOpen) },
-                    shape = RoundedCornerShape(18.dp),
+                    shape = CircleShape,
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                    placeholder = {
+                        Text(
+                            if (selectedTab == CatalogTab.MEASUREMENTS) "Search brand, model, or source…"
+                            else "Search target name…"
+                        )
+                    },
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                         unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                         unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
-                    ),
-                    modifier = Modifier
-                        .menuAnchor(MenuAnchorType.PrimaryNotEditable)
-                        .fillMaxWidth()
+                    )
                 )
-                ExposedDropdownMenu(
-                    expanded = sourceMenuOpen,
-                    onDismissRequest = { sourceMenuOpen = false }
+                FilledTonalIconButton(
+                    onClick = { scope.launch { loadAllSources(forceNetwork = true) } },
+                    enabled = !loading,
+                    modifier = Modifier.size(48.dp),
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        contentColor = MaterialTheme.colorScheme.primary
+                    )
                 ) {
-                    SquigCatalogSources.all.forEach { source ->
-                        DropdownMenuItem(
-                            text = {
-                                Column {
-                                    Text(source.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    if (!source.canBrowse) {
-                                        Text(
-                                            "External web database",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            },
-                            onClick = {
-                                selectedSource = source
-                                sourceMenuOpen = false
-                            }
-                        )
-                    }
+                    Icon(Icons.Rounded.Refresh, contentDescription = "Refresh all enabled catalogues")
                 }
             }
 
-            if (!selectedSource.canBrowse) {
+            // Priority status bar + direct jump to Settings
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val totalCount = if (selectedTab == CatalogTab.MEASUREMENTS) indexedMeasurements.size else indexedTargets.size
+                Text(
+                    text = "${activeSources.size} sources · $totalCount indexed · ${stats.totalBytes / 1024} KB cached",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = onOpenSettings,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text("Sources & priority", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+
+            if (loading) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+
+            error?.let { err ->
+                Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+
+            if (activeSources.isEmpty()) {
                 Surface(
                     shape = RoundedCornerShape(22.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -668,274 +763,216 @@ fun SquigCatalogScreen(
                         modifier = Modifier.padding(18.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(selectedSource.description, style = MaterialTheme.typography.bodyMedium)
+                        Text("No catalogue sources enabled", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            "This source does not expose a public phone_book.json manifest. Open it in your browser or import a downloaded file.",
+                            "Enable one or more databases in Settings to search and download curves.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Button(
-                            onClick = {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(selectedSource.baseUrl)))
-                            },
-                            shape = CircleShape
+                        Button(onClick = onOpenSettings, shape = CircleShape) {
+                            Text("Open source settings")
+                        }
+                    }
+                }
+            } else if (selectedTab == CatalogTab.MEASUREMENTS) {
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                    contentPadding = PaddingValues(bottom = 12.dp)
+                ) {
+                    itemsIndexed(
+                        items = filteredMeasurements,
+                        key = { _, it -> "${it.priority}|${it.entry.sourceId}|${it.entry.fileName}|${it.entry.model}" }
+                    ) { index, indexed ->
+                        val entry = indexed.entry
+                        val source = indexed.source
+                        val itemKey = "m:${entry.sourceId}:${entry.fileName}"
+                        val downloaded = itemKey in downloadedKeys
+                        val added = itemKey in addedKeys
+                        Surface(
+                            shape = groupedItemShape(index, filteredMeasurements.size),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Open ${selectedSource.name}")
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = "${entry.brand} ${entry.model}".trim(),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = buildString {
+                                            append("#${indexed.priority + 1} · ${source.name}")
+                                            if (downloaded) append(" · Offline")
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                FilledTonalButton(
+                                    enabled = importingKey == null,
+                                    shape = CircleShape,
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = if (added) MaterialTheme.colorScheme.tertiaryContainer
+                                        else MaterialTheme.colorScheme.primaryContainer,
+                                        contentColor = if (added) MaterialTheme.colorScheme.onTertiaryContainer
+                                        else MaterialTheme.colorScheme.onPrimaryContainer
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                                    onClick = {
+                                        importingKey = itemKey
+                                        scope.launch {
+                                            try {
+                                                val loaded = withContext(Dispatchers.IO) {
+                                                    SquigCatalogRepository.loadMeasurement(context, source, entry)
+                                                }
+                                                onImported(loaded)
+                                                addedKeys = addedKeys + itemKey
+                                                downloadedKeys = downloadedKeys + itemKey
+                                                addedCount += loaded.size
+                                                stats = withContext(Dispatchers.IO) { SquigLocalRepository.stats(context) }
+                                            } catch (e: Exception) {
+                                                error = e.message ?: "Could not load this measurement."
+                                            } finally {
+                                                importingKey = null
+                                            }
+                                        }
+                                    }
+                                ) {
+                                    Text(
+                                        when {
+                                            importingKey == itemKey -> "…"
+                                            added -> "Added ✓"
+                                            else -> "+ Add"
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (filteredMeasurements.isEmpty() && !loading) {
+                        item {
+                            Text(
+                                text = "No matches found across your ${activeSources.size} enabled sources.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(12.dp)
+                            )
                         }
                     }
                 }
             } else {
-                // Measurements | Targets SegmentedButtonRow
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    SegmentedButton(
-                        selected = selectedTab == CatalogTab.MEASUREMENTS,
-                        onClick = {
-                            selectedTab = CatalogTab.MEASUREMENTS
-                            if (entries.isEmpty()) refresh(selectedSource, CatalogTab.MEASUREMENTS)
-                        },
-                        shape = SegmentedButtonDefaults.itemShape(0, 2)
-                    ) { Text("Measurements") }
-                    SegmentedButton(
-                        selected = selectedTab == CatalogTab.TARGETS,
-                        onClick = {
-                            selectedTab = CatalogTab.TARGETS
-                            if (targetEntries.isEmpty()) refresh(selectedSource, CatalogTab.TARGETS)
-                        },
-                        shape = SegmentedButtonDefaults.itemShape(1, 2)
-                    ) { Text("Targets") }
-                }
-
-                // Search pill + Refresh button
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                    contentPadding = PaddingValues(bottom = 12.dp)
                 ) {
-                    OutlinedTextField(
-                        value = search,
-                        onValueChange = { search = it },
-                        modifier = Modifier.weight(1f),
-                        singleLine = true,
-                        shape = CircleShape,
-                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                        placeholder = {
-                            Text(if (selectedTab == CatalogTab.MEASUREMENTS) "Search brand or model…" else "Search target…")
-                        },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
-                        )
-                    )
-                    FilledTonalIconButton(
-                        onClick = { refresh(selectedSource, selectedTab) },
-                        enabled = !loading,
-                        modifier = Modifier.size(48.dp),
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                            contentColor = MaterialTheme.colorScheme.primary
-                        )
-                    ) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh catalogue")
-                    }
-                }
-
-                val shownCount = if (selectedTab == CatalogTab.MEASUREMENTS) filteredMeasurements.size else filteredTargets.size
-                Text(
-                    text = "$shownCount entries · ${stats.measurementCount + stats.targetCount} cached offline (${stats.totalBytes / 1024} KB)",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 4.dp)
-                )
-
-                if (loading) {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                }
-
-                error?.let { err ->
-                    Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                }
-
-                if (selectedTab == CatalogTab.MEASUREMENTS) {
-                    LazyColumn(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(3.dp),
-                        contentPadding = PaddingValues(bottom = 12.dp)
-                    ) {
-                        itemsIndexed(
-                            items = filteredMeasurements,
-                            key = { _, it -> it.sourceId + "|" + it.fileName + "|" + it.model }
-                        ) { index, entry ->
-                            val itemKey = "m:${entry.sourceId}:${entry.fileName}"
-                            val downloaded = itemKey in downloadedKeys
-                            val added = itemKey in addedKeys
-                            Surface(
-                                shape = groupedItemShape(index, filteredMeasurements.size),
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                modifier = Modifier.fillMaxWidth()
+                    itemsIndexed(
+                        items = filteredTargets,
+                        key = { _, it -> "${it.priority}|${it.entry.sourceId}|${it.entry.fileName}" }
+                    ) { index, indexed ->
+                        val entry = indexed.entry
+                        val source = indexed.source
+                        val itemKey = "t:${entry.sourceId}:${entry.fileName}"
+                        val downloaded = itemKey in downloadedKeys
+                        val added = itemKey in addedKeys
+                        Surface(
+                            shape = groupedItemShape(index, filteredTargets.size),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                                    ) {
-                                        Text(
-                                            text = entry.model,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = if (downloaded) "${entry.brand} · Offline" else entry.brand,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    FilledTonalButton(
-                                        enabled = importingKey == null,
-                                        shape = CircleShape,
-                                        colors = ButtonDefaults.filledTonalButtonColors(
-                                            containerColor = if (added) MaterialTheme.colorScheme.tertiaryContainer
-                                            else MaterialTheme.colorScheme.primaryContainer,
-                                            contentColor = if (added) MaterialTheme.colorScheme.onTertiaryContainer
-                                            else MaterialTheme.colorScheme.onPrimaryContainer
-                                        ),
-                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                                        onClick = {
-                                            importingKey = itemKey
-                                            scope.launch {
-                                                try {
-                                                    val loaded = withContext(Dispatchers.IO) {
-                                                        SquigCatalogRepository.loadMeasurement(context, selectedSource, entry)
-                                                    }
-                                                    onImported(loaded)
-                                                    addedKeys = addedKeys + itemKey
-                                                    downloadedKeys = downloadedKeys + itemKey
-                                                    addedCount += loaded.size
-                                                    stats = withContext(Dispatchers.IO) { SquigLocalRepository.stats(context) }
-                                                } catch (e: Exception) {
-                                                    error = e.message ?: "Could not load this measurement."
-                                                } finally {
-                                                    importingKey = null
+                                    Text(
+                                        text = entry.name,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = buildString {
+                                            append("#${indexed.priority + 1} · ${source.name}")
+                                            if (downloaded) append(" · Offline")
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                FilledTonalButton(
+                                    enabled = importingKey == null,
+                                    shape = CircleShape,
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = if (added) MaterialTheme.colorScheme.tertiaryContainer
+                                        else MaterialTheme.colorScheme.primaryContainer,
+                                        contentColor = if (added) MaterialTheme.colorScheme.onTertiaryContainer
+                                        else MaterialTheme.colorScheme.onPrimaryContainer
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                                    onClick = {
+                                        importingKey = itemKey
+                                        scope.launch {
+                                            try {
+                                                val loaded = withContext(Dispatchers.IO) {
+                                                    SquigCatalogRepository.loadTarget(context, source, entry)
                                                 }
+                                                onTargetImported(loaded)
+                                                addedKeys = addedKeys + itemKey
+                                                downloadedKeys = downloadedKeys + itemKey
+                                                addedCount += 1
+                                                stats = withContext(Dispatchers.IO) { SquigLocalRepository.stats(context) }
+                                            } catch (e: Exception) {
+                                                error = e.message ?: "Could not load this target."
+                                            } finally {
+                                                importingKey = null
                                             }
                                         }
-                                    ) {
-                                        Text(
-                                            when {
-                                                importingKey == itemKey -> "…"
-                                                added -> "Added ✓"
-                                                else -> "+ Add"
-                                            }
-                                        )
                                     }
+                                ) {
+                                    Text(
+                                        when {
+                                            importingKey == itemKey -> "…"
+                                            added -> "Added ✓"
+                                            else -> "+ Add"
+                                        }
+                                    )
                                 }
                             }
                         }
                     }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(3.dp),
-                        contentPadding = PaddingValues(bottom = 12.dp)
-                    ) {
-                        itemsIndexed(
-                            items = filteredTargets,
-                            key = { _, it -> it.sourceId + "|" + it.fileName }
-                        ) { index, entry ->
-                            val itemKey = "t:${entry.sourceId}:${entry.fileName}"
-                            val downloaded = itemKey in downloadedKeys
-                            val added = itemKey in addedKeys
-                            Surface(
-                                shape = groupedItemShape(index, filteredTargets.size),
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                                    ) {
-                                        Text(
-                                            text = entry.name,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = if (downloaded) "${entry.fileName} · Offline" else entry.fileName,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    FilledTonalButton(
-                                        enabled = importingKey == null,
-                                        shape = CircleShape,
-                                        colors = ButtonDefaults.filledTonalButtonColors(
-                                            containerColor = if (added) MaterialTheme.colorScheme.tertiaryContainer
-                                            else MaterialTheme.colorScheme.primaryContainer,
-                                            contentColor = if (added) MaterialTheme.colorScheme.onTertiaryContainer
-                                            else MaterialTheme.colorScheme.onPrimaryContainer
-                                        ),
-                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                                        onClick = {
-                                            importingKey = itemKey
-                                            scope.launch {
-                                                try {
-                                                    val loaded = withContext(Dispatchers.IO) {
-                                                        SquigCatalogRepository.loadTarget(context, selectedSource, entry)
-                                                    }
-                                                    onTargetImported(loaded)
-                                                    addedKeys = addedKeys + itemKey
-                                                    downloadedKeys = downloadedKeys + itemKey
-                                                    addedCount += 1
-                                                    stats = withContext(Dispatchers.IO) { SquigLocalRepository.stats(context) }
-                                                } catch (e: Exception) {
-                                                    error = e.message ?: "Could not load this target."
-                                                } finally {
-                                                    importingKey = null
-                                                }
-                                            }
-                                        }
-                                    ) {
-                                        Text(
-                                            when {
-                                                importingKey == itemKey -> "…"
-                                                added -> "Added ✓"
-                                                else -> "+ Add"
-                                            }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        if (filteredTargets.isEmpty() && !loading) {
-                            item {
-                                Text(
-                                    text = "No target manifest discovered for this source. Use Import file in the top bar for a local target TXT/CSV.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(12.dp)
-                                )
-                            }
+                    if (filteredTargets.isEmpty() && !loading) {
+                        item {
+                            Text(
+                                text = "No targets discovered yet. Tap Refresh or use Import file in the top bar.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(12.dp)
+                            )
                         }
                     }
                 }
