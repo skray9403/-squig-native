@@ -22,7 +22,13 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.material3.Surface
+import androidx.compose.material3.TextButton
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.Settings
@@ -166,9 +172,23 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
         scope.launch { CurveStore.saveCurves(context, snapshot) }
     }
 
-    fun addCurve(curve: ResponseCurve) {
-        curves.removeAll { it.id == curve.id }
-        curves.add(curve)
+    fun addCurve(curve: ResponseCurve, autoLimitVisibleToLastTwo: Boolean = false) {
+        // Deduplicate by id or by (name + source) so re-downloading never creates duplicate rows
+        curves.removeAll { it.id == curve.id || (it.name == curve.name && it.source == curve.source) }
+        curves.add(0, curve.copy(visible = true))
+        if (autoLimitVisibleToLastTwo) {
+            // Keep only the 2 most recently added curves selected by default
+            var kept = 0
+            for (idx in curves.indices) {
+                val c = curves[idx]
+                if (kept < 2) {
+                    if (!c.visible) curves[idx] = c.copy(visible = true)
+                    kept++
+                } else if (c.visible) {
+                    curves[idx] = c.copy(visible = false)
+                }
+            }
+        }
         persistCurves()
     }
 
@@ -246,7 +266,7 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
         showMessage("Resolving shared Squiglink curves…")
         try {
             val imported = withContext(Dispatchers.IO) { SquigShareImporter.load(link) }
-            imported.forEach(::addCurve)
+            imported.forEach { addCurve(it, autoLimitVisibleToLastTwo = true) }
             tabIndex = 0
             overlayRoute = OverlayRoute.NONE
             showMessage("Imported ${imported.size} curve(s) from shared link.")
@@ -318,13 +338,13 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
                             onRecordSearch = ::recordRecentSearch,
                             onClearRecentSearches = { updateSettings(settings.copy(recentSearches = emptyList())) },
                             onImported = { imported ->
-                                imported.forEach(::addCurve)
+                                imported.forEach { addCurve(it, autoLimitVisibleToLastTwo = true) }
                                 scope.launch {
                                     repositoryStats = withContext(Dispatchers.IO) { SquigLocalRepository.stats(context) }
                                 }
                             },
                             onTargetImported = { imported ->
-                                addCurve(imported)
+                                addCurve(imported, autoLimitVisibleToLastTwo = true)
                                 scope.launch {
                                     repositoryStats = withContext(Dispatchers.IO) { SquigLocalRepository.stats(context) }
                                 }
@@ -418,12 +438,14 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
                                         when (tab) {
                                             PrimaryTab.GRAPH -> GraphScreen(
                                                 curves = curves.toList(),
+                                                enabledSourceIds = settings.enabledSourceIds,
                                                 smoothing = settings.smoothing,
                                                 onSmoothingChange = { updateSettings(settings.copy(smoothing = it)) },
                                                 normalized = settings.normalized,
                                                 onNormalizedChange = { updateSettings(settings.copy(normalized = it)) },
                                                 onCurveChange = ::updateCurve,
                                                 onDelete = ::deleteCurveWithUndo,
+                                                onQuickAddCurve = { addCurve(it, autoLimitVisibleToLastTwo = true) },
                                                 onAddCurve = { overlayRoute = OverlayRoute.ADD_CURVE },
                                                 bottomPadding = unifiedBottomClearance,
                                                 onFabCollapseChange = { isFabCollapsed = it }
@@ -434,9 +456,10 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
                                                 },
                                                 externalSaveTrigger = saveTargetTrigger,
                                                 onSaveTarget = {
-                                                    addCurve(it)
+                                                    saveTargetTrigger = 0
+                                                    addCurve(it, autoLimitVisibleToLastTwo = false)
                                                     tabIndex = 0
-                                                    showMessage("Saved target: ${it.name}")
+                                                    showMessage("Saved ${it.name}")
                                                 },
                                                 bottomPadding = unifiedBottomClearance,
                                                 onFabCollapseChange = { isFabCollapsed = it }
@@ -456,18 +479,47 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
                                     }
                                 }
 
-                                // Snackbar positioned cleanly above the feathered floating dock
+                                EdgeFeather(top = true, modifier = Modifier.align(Alignment.TopCenter))
+
+                                // Sleek M3 Expressive floating pill toast above the dock
                                 SnackbarHost(
                                     hostState = snackbarHostState,
                                     modifier = Modifier
                                         .align(Alignment.BottomCenter)
-                                        .padding(bottom = unifiedBottomClearance - 8.dp)
+                                        .padding(bottom = unifiedBottomClearance - 10.dp)
                                 ) { data ->
-                                    Snackbar(
-                                        snackbarData = data,
-                                        shape = RoundedCornerShape(16.dp),
-                                        modifier = Modifier.padding(horizontal = AppSpacing.md)
-                                    )
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                        contentColor = MaterialTheme.colorScheme.onSurface,
+                                        tonalElevation = 6.dp,
+                                        shadowElevation = 6.dp,
+                                        modifier = Modifier.padding(horizontal = AppSpacing.xl)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(
+                                                start = 18.dp,
+                                                end = if (data.visuals.actionLabel != null) 8.dp else 18.dp,
+                                                top = 10.dp,
+                                                bottom = 10.dp
+                                            ),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Text(
+                                                text = data.visuals.message,
+                                                style = MaterialTheme.typography.labelLarge
+                                            )
+                                            data.visuals.actionLabel?.let { action ->
+                                                TextButton(
+                                                    onClick = { data.performAction() },
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                                                ) {
+                                                    Text(action, color = MaterialTheme.colorScheme.primary)
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
 
                                 // Feathered floating dock mounted at BottomCenter (zero hard cutout!)

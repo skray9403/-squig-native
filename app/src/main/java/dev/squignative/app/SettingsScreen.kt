@@ -1,6 +1,7 @@
 package dev.squignative.app
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -39,7 +40,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.setValue
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
@@ -59,6 +64,13 @@ fun SettingsScreen(
 ) {
     var confirmClear by remember { mutableStateOf(false) }
     var confirmReset by remember { mutableStateOf(false) }
+    var recentlyMovedId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(recentlyMovedId) {
+        if (recentlyMovedId != null) {
+            delay(420)
+            recentlyMovedId = null
+        }
+    }
 
     val browsableById = remember {
         SquigCatalogSources.all.filter { it.canBrowse }.associateBy { it.id }
@@ -86,6 +98,7 @@ fun SettingsScreen(
         val mutable = enabledSourceIds.toMutableList()
         val item = mutable.removeAt(idx)
         mutable.add(target, item)
+        recentlyMovedId = id
         onEnabledSourceIdsChange(mutable)
     }
 
@@ -112,10 +125,14 @@ fun SettingsScreen(
             )
         }
     ) { padding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = padding.calculateTopPadding())
+        ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
                 .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(horizontal = AppSpacing.lg, vertical = AppSpacing.md),
@@ -173,9 +190,15 @@ fun SettingsScreen(
                 orderedSources.forEachIndexed { index, source ->
                     val enabledIdx = enabledSourceIds.indexOf(source.id)
                     val isEnabled = enabledIdx >= 0
+                    val rowBg by animateColorAsState(
+                        targetValue = if (recentlyMovedId == source.id) MaterialTheme.colorScheme.primaryContainer
+                        else MaterialTheme.colorScheme.surfaceContainerLow,
+                        animationSpec = tween(220),
+                        label = "source_move_flash"
+                    )
                     Surface(
                         shape = groupedItemShape(index, orderedSources.size),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        color = rowBg,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -313,6 +336,9 @@ fun SettingsScreen(
             }
 
             Spacer(Modifier.height(AppSpacing.xxxl))
+        }
+        EdgeFeather(top = true, modifier = Modifier.align(Alignment.TopCenter))
+        EdgeFeather(top = false, modifier = Modifier.align(Alignment.BottomCenter))
         }
     }
 

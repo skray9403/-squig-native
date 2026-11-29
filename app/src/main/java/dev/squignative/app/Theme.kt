@@ -18,6 +18,12 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalContext
@@ -242,4 +248,28 @@ fun ExpressiveNativeTheme(
             content = content
         )
     }
+}
+
+/**
+ * Subtle feathered edge fade so scrolling content never clips against a sharp hard line
+ * beneath TopAppBars or above floating docks.
+ */
+@Composable
+fun EdgeFeather(
+    top: Boolean,
+    height: Dp = if (top) 14.dp else 20.dp,
+    modifier: Modifier = Modifier
+) {
+    val bg = MaterialTheme.colorScheme.background
+    val stops = if (top) {
+        arrayOf(0.0f to bg, 0.45f to bg.copy(alpha = 0.65f), 1.0f to Color.Transparent)
+    } else {
+        arrayOf(0.0f to Color.Transparent, 0.55f to bg.copy(alpha = 0.65f), 1.0f to bg)
+    }
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(height)
+            .background(Brush.verticalGradient(colorStops = stops))
+    )
 }

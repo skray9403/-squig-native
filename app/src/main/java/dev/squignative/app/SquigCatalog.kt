@@ -1041,6 +1041,8 @@ fun SquigCatalogScreen(
                 }
             }
 
+            EdgeFeather(top = true, modifier = Modifier.align(Alignment.TopCenter))
+
             // 2.6 Feathered floating bottom bar (no sharp cutout, never covers last item)
             Column(
                 modifier = Modifier
