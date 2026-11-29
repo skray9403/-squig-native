@@ -356,7 +356,7 @@ fun GraphScreen(
         val displayedCurves = remember(curves, graphSearch, searchOnline) {
             if (searchOnline || graphSearch.isBlank()) curves
             else {
-                val tokens = graphSearch.lowercase().trim().split(Regex("\s+")).filter { it.isNotBlank() }
+                val tokens = graphSearch.lowercase().trim().split(" ").filter { it.isNotBlank() }
                 curves.filter { c ->
                     val hay = "${c.name} ${c.source}".lowercase()
                     tokens.all { hay.contains(it) }
