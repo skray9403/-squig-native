@@ -93,6 +93,7 @@ fun GraphScreen(
     onCurveChange: (ResponseCurve) -> Unit,
     onDelete: (ResponseCurve) -> Unit,
     onAddCurve: () -> Unit,
+    bottomPadding: Dp = 96.dp,
     onFabCollapseChange: (Boolean) -> Unit = {}
 ) {
     val scrollState = rememberScrollState()
@@ -143,7 +144,9 @@ fun GraphScreen(
                     { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
                 } else null,
                 label = { Text("500 Hz norm") },
+                border = null,
                 colors = FilterChipDefaults.filterChipColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                     selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
                     selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer
@@ -223,7 +226,7 @@ fun GraphScreen(
 
         if (curves.isEmpty()) {
             Surface(
-                shape = RoundedCornerShape(24.dp),
+                shape = MaterialTheme.shapes.extraLarge,
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -265,7 +268,7 @@ fun GraphScreen(
         }
 
         // Clear space for floating bottom dock
-        Spacer(Modifier.height(108.dp))
+        Spacer(Modifier.height(bottomPadding + 16.dp))
     }
 }
 
@@ -467,7 +470,7 @@ fun ResponseChart(
     }
 
     Surface(
-        shape = RoundedCornerShape(24.dp),
+        shape = MaterialTheme.shapes.extraLarge,
         color = colors.surfaceContainerLow,
         modifier = Modifier
             .fillMaxWidth()

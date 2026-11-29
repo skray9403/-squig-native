@@ -628,7 +628,7 @@ fun SquigCatalogScreen(
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainer,
                 shape = CircleShape,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                
                 tonalElevation = 2.dp,
                 shadowElevation = 4.dp,
                 modifier = Modifier
@@ -676,12 +676,12 @@ fun SquigCatalogScreen(
                     selected = selectedTab == CatalogTab.MEASUREMENTS,
                     onClick = { selectedTab = CatalogTab.MEASUREMENTS },
                     shape = SegmentedButtonDefaults.itemShape(0, 2)
-                ) { Text("Measurements") }
+                ) { Text("Earphones (Device / Target)") }
                 SegmentedButton(
                     selected = selectedTab == CatalogTab.TARGETS,
                     onClick = { selectedTab = CatalogTab.TARGETS },
                     shape = SegmentedButtonDefaults.itemShape(1, 2)
-                ) { Text("Targets") }
+                ) { Text("Published Targets") }
             }
 
             // Flexible multi-token search across all prioritized sources
@@ -699,14 +699,15 @@ fun SquigCatalogScreen(
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                     placeholder = {
                         Text(
-                            if (selectedTab == CatalogTab.MEASUREMENTS) "Search brand, model, or source…"
-                            else "Search target name…"
+                            if (selectedTab == CatalogTab.MEASUREMENTS) "Search any earphone (use as device or target)…"
+                            else "Search published target curves…"
                         )
                     },
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                         unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                        unfocusedBorderColor = androidx.compose.ui.graphics.Color.Transparent
                     )
                 )
                 FilledTonalIconButton(

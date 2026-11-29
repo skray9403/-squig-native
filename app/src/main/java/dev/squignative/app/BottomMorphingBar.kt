@@ -11,7 +11,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -69,12 +68,8 @@ data class MorphNavDestination(
 )
 
 /**
- * Material 3 Expressive Floating Navigation Capsule + Detached Circular Action FAB
- * modeled after Google Photos and Google Messages Android 16 navigation chrome:
- * - Active tab displays an inner primaryContainer pill with icon + horizontal label
- * - Inactive tabs display crisp text labels with full 48dp+ touch targets and Role.Tab semantics
- * - Detached 64dp circular FloatingActionButton binds strictly to MaterialTheme.colorScheme
- * - Compact scroll state proportionally scales the dock (zero-sum morph) without hiding labels
+ * Borderless Material 3 Expressive Floating Navigation Capsule + Detached Circular Action FAB.
+ * Uses pure tonal elevation (surfaceContainerHigh) with zero outline borders.
  */
 @Composable
 fun FloatingMorphingNavigationDock(
@@ -93,18 +88,18 @@ fun FloatingMorphingNavigationDock(
     var drag by remember { mutableFloatStateOf(0f) }
 
     val dockScale by animateFloatAsState(
-        targetValue = if (isFabCollapsed) 0.94f else 1f,
+        targetValue = if (isFabCollapsed) 0.95f else 1f,
         animationSpec = motion.spatial,
         label = "dock_scroll_scale"
     )
-
     val scrimColor = MaterialTheme.colorScheme.background
+
     Row(
         modifier = modifier
             .fillMaxWidth()
             .background(
                 Brush.verticalGradient(
-                    colors = listOf(Color.Transparent, scrimColor.copy(alpha = 0.88f), scrimColor)
+                    colors = listOf(Color.Transparent, scrimColor.copy(alpha = 0.85f), scrimColor)
                 )
             )
             .navigationBarsPadding()
@@ -117,31 +112,21 @@ fun FloatingMorphingNavigationDock(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Surface(
-            color = MaterialTheme.colorScheme.surfaceContainer,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
             contentColor = MaterialTheme.colorScheme.onSurface,
             shape = CircleShape,
-            tonalElevation = 2.dp,
-            shadowElevation = 4.dp,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            tonalElevation = 4.dp,
+            shadowElevation = 6.dp,
             modifier = Modifier
                 .weight(1f, fill = false)
-                .height(64.dp)
+                .height(62.dp)
                 .pointerInput(destinations.size, selectedIndex) {
                     val threshold = 32.dp.toPx()
                     var triggered = false
                     detectHorizontalDragGestures(
-                        onDragStart = {
-                            drag = 0f
-                            triggered = false
-                        },
-                        onDragEnd = {
-                            drag = 0f
-                            triggered = false
-                        },
-                        onDragCancel = {
-                            drag = 0f
-                            triggered = false
-                        },
+                        onDragStart = { drag = 0f; triggered = false },
+                        onDragEnd = { drag = 0f; triggered = false },
+                        onDragCancel = { drag = 0f; triggered = false },
                         onHorizontalDrag = { change, amount ->
                             change.consume()
                             if (triggered) return@detectHorizontalDragGestures
@@ -164,7 +149,7 @@ fun FloatingMorphingNavigationDock(
             Row(
                 modifier = Modifier
                     .selectableGroup()
-                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                    .padding(horizontal = 6.dp, vertical = 5.dp),
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -180,7 +165,7 @@ fun FloatingMorphingNavigationDock(
                             }
                         },
                         modifier = Modifier.animateContentSize(
-                            spring(dampingRatio = 0.80f, stiffness = 450f)
+                            spring(dampingRatio = 0.78f, stiffness = 420f)
                         )
                     )
                 }
@@ -200,7 +185,7 @@ fun FloatingMorphingNavigationDock(
                 pressedElevation = 6.dp
             ),
             modifier = Modifier
-                .size(64.dp)
+                .size(62.dp)
                 .semantics { contentDescription = fabLabel }
         ) {
             AnimatedContent(
@@ -228,11 +213,11 @@ private fun ExpressiveDockTabItem(
     val motion = LocalMotionSpec.current
     val bg by animateColorAsState(
         targetValue = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-        animationSpec = spring(dampingRatio = 0.80f, stiffness = 450f),
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
         label = "tab_bg"
     )
     val fg by animateColorAsState(
-        targetValue = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+        targetValue = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
         animationSpec = spring(dampingRatio = 0.85f, stiffness = 900f),
         label = "tab_fg"
     )
@@ -257,7 +242,7 @@ private fun ExpressiveDockTabItem(
         ) {
             AnimatedVisibility(
                 visible = selected,
-                enter = expandHorizontally(spring<IntSize>(dampingRatio = 0.80f, stiffness = 450f)) + fadeIn(motion.micro),
+                enter = expandHorizontally(spring<IntSize>(dampingRatio = 0.78f, stiffness = 420f)) + fadeIn(motion.micro),
                 exit = shrinkHorizontally(spring<IntSize>(dampingRatio = 0.88f, stiffness = 650f)) + fadeOut(motion.micro)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

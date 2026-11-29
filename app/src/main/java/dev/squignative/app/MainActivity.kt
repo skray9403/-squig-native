@@ -442,6 +442,7 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
                                             onCurveChange = ::updateCurve,
                                             onDelete = ::deleteCurveWithUndo,
                                             onAddCurve = { overlayRoute = OverlayRoute.ADD_CURVE },
+                                            bottomPadding = padding.calculateBottomPadding(),
                                             onFabCollapseChange = { isFabCollapsed = it }
                                         )
                                         PrimaryTab.TARGET -> TargetScreen(
@@ -454,6 +455,7 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
                                                 tabIndex = 0
                                                 showMessage("Saved target: ${it.name}")
                                             },
+                                            bottomPadding = padding.calculateBottomPadding(),
                                             onFabCollapseChange = { isFabCollapsed = it }
                                         )
                                         PrimaryTab.EQ -> EqScreen(
@@ -463,6 +465,7 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
                                             selectedTargetId = selectedEqTargetId,
                                             onSelectTargetId = { selectedEqTargetId = it },
                                             externalCopyTrigger = copyEqTrigger,
+                                            bottomPadding = padding.calculateBottomPadding(),
                                             onShowMessage = ::showMessage,
                                             onFabCollapseChange = { isFabCollapsed = it }
                                         )

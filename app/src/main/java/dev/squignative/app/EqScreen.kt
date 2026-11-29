@@ -22,9 +22,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -38,30 +42,40 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import java.util.Locale
+import kotlin.math.exp
+import kotlin.math.ln
 
 private data class ExportOption(
     val title: String,
     val note: String,
     val fileName: String,
-    val isManualEntry: Boolean,
     val buildContent: (ResponseCurve, ResponseCurve, PeqResult) -> String
 )
 
@@ -69,9 +83,11 @@ private data class ManualGuideState(
     val title: String,
     val subtitle: String,
     val fileName: String,
-    val rows: List<Triple<String, String, String>>, // Band/Slot, Freq/Label, Gain & Q
+    val rows: List<Triple<String, String, String>>,
     val rawText: String
 )
+
+private enum class SoundMode { NONE, MUSIC, PINK_NOISE, TONE }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -82,17 +98,49 @@ fun EqScreen(
     selectedTargetId: String?,
     onSelectTargetId: (String?) -> Unit,
     externalCopyTrigger: Int = 0,
+    bottomPadding: Dp = 96.dp,
     onShowMessage: (String) -> Unit,
     onFabCollapseChange: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
     val thresholdPx = with(LocalDensity.current) { MotionTokens.FabCollapseScrollThreshold.toPx() }
     LaunchedEffect(scrollState.value) {
         onFabCollapseChange(scrollState.value > thresholdPx)
     }
 
-    // Unified Curve Pool: ANY curve (earphone measurement or target) can be chosen in EITHER dropdown
+    // Native A/B Sound Lab engine
+    val audioEngine = remember { AudioAbEngine(context) }
+    DisposableEffect(Unit) {
+        onDispose { audioEngine.release() }
+    }
+
+    var abUseEq by remember { mutableStateOf(true) }
+    var activeSound by remember { mutableStateOf(SoundMode.NONE) }
+    var loadedMusicName by remember { mutableStateOf<String?>(null) }
+    var toneSlider by remember { mutableFloatStateOf(0.566f) } // ~1000 Hz on log 20..20k
+    val toneHz = remember(toneSlider) { 20.0 * exp(toneSlider.toDouble() * ln(20000.0 / 20.0)) }
+
+    LaunchedEffect(toneHz) { audioEngine.setToneFrequency(toneHz) }
+    LaunchedEffect(abUseEq) { audioEngine.setEqEnabled(abUseEq) }
+
+    val musicPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val name = uri.lastPathSegment?.substringAfterLast('/')?.substringBeforeLast('.') ?: "Local track"
+            loadedMusicName = name
+            audioEngine.loadMusic(
+                uri = uri,
+                onPrepared = {
+                    val playing = audioEngine.toggleMusicPlay()
+                    activeSound = if (playing) SoundMode.MUSIC else SoundMode.NONE
+                },
+                onError = { onShowMessage(it) }
+            )
+        }
+    }
+
+    // Unified Curve Pool: ANY curve (earphone or target) can be chosen in EITHER dropdown
     val sourceCurve = curves.firstOrNull { it.id == selectedMeasurementId }
         ?: curves.firstOrNull { it.visible && it.kind == CurveKind.MEASUREMENT }
         ?: curves.firstOrNull()
@@ -107,19 +155,21 @@ fun EqScreen(
         if (sourceCurve != null && targetCurve != null) "${sourceCurve.id}|${targetCurve.id}" else null
     }
 
-    // Clear stale solved result when curve pair changes so user can tap AutoEQ (or auto-solve on first load)
     LaunchedEffect(currentPairKey) {
         if (currentPairKey != solvedPairKey) {
             solvedResult = null
+            audioEngine.setPeq(null)
         }
     }
 
     fun runAutoEq() {
         val m = sourceCurve ?: return
         val t = targetCurve ?: return
-        solvedResult = EqGenerator.generate(m, t)
+        val res = EqGenerator.generate(m, t)
+        solvedResult = res
         solvedPairKey = "${m.id}|${t.id}"
-        onShowMessage("AutoEQ solved: ${solvedResult?.filters?.size ?: 0} bands.")
+        audioEngine.setPeq(res)
+        onShowMessage("AutoEQ solved (${res.filters.size} bands).")
     }
 
     val postEqPoints = remember(sourceCurve, solvedResult) {
@@ -162,6 +212,7 @@ fun EqScreen(
                     val res = EqGenerator.generate(sourceCurve, targetCurve)
                     solvedResult = res
                     solvedPairKey = currentPairKey
+                    audioEngine.setPeq(res)
                     res
                 } else null
             }
@@ -171,19 +222,25 @@ fun EqScreen(
         }
     }
 
+    val tonalFieldColors = TextFieldDefaults.colors(
+        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        focusedIndicatorColor = Color.Transparent,
+        unfocusedIndicatorColor = Color.Transparent,
+        disabledIndicatorColor = Color.Transparent
+    )
+
     val directImportOptions = remember {
         listOf(
             ExportOption(
                 title = "Wavelet (127-band GraphicEQ)",
                 note = "Direct import: Wavelet → AutoEq → Import .txt",
-                fileName = "SquigNative_Wavelet_GraphicEQ.txt",
-                isManualEntry = false
+                fileName = "SquigNative_Wavelet_GraphicEQ.txt"
             ) { m, t, _ -> EqGenerator.graphicEqText(m, t) },
             ExportOption(
                 title = "Poweramp EQ / JamesDSP (PEQ)",
                 note = "Standard 10-band parametric EQ .txt import",
-                fileName = "SquigNative_Generic_PEQ.txt",
-                isManualEntry = false
+                fileName = "SquigNative_Generic_PEQ.txt"
             ) { _, _, r -> EqGenerator.parametricText(r) }
         )
     }
@@ -195,10 +252,10 @@ fun EqScreen(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Unified Curve Pool dropdowns + Swap button
+        // Row 1: Full-width borderless tonal My device selector (zero name truncation)
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             ExposedDropdownMenuBox(
@@ -206,19 +263,15 @@ fun EqScreen(
                 onExpandedChange = { if (curves.isNotEmpty()) measExpanded = it },
                 modifier = Modifier.weight(1f)
             ) {
-                OutlinedTextField(
-                    value = sourceCurve?.name ?: "None",
+                TextField(
+                    value = sourceCurve?.name ?: "Select device",
                     onValueChange = {},
                     readOnly = true,
                     singleLine = true,
                     label = { Text("My device") },
                     trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = measExpanded) },
-                    shape = RoundedCornerShape(18.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
-                    ),
+                    shape = MaterialTheme.shapes.medium,
+                    colors = tonalFieldColors,
                     modifier = Modifier
                         .menuAnchor(MenuAnchorType.PrimaryNotEditable)
                         .fillMaxWidth()
@@ -242,9 +295,7 @@ fun EqScreen(
                                 }
                             },
                             onClick = {
-                                if (item.id == targetCurve?.id) {
-                                    onSelectTargetId(sourceCurve?.id)
-                                }
+                                if (item.id == targetCurve?.id) onSelectTargetId(sourceCurve?.id)
                                 onSelectMeasurementId(item.id)
                                 measExpanded = false
                             }
@@ -261,33 +312,36 @@ fun EqScreen(
                     onSelectTargetId(oldM)
                 },
                 enabled = sourceCurve != null && targetCurve != null,
-                modifier = Modifier.size(40.dp),
+                modifier = Modifier.size(48.dp),
                 colors = IconButtonDefaults.filledTonalIconButtonColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                     contentColor = MaterialTheme.colorScheme.primary
                 )
             ) {
-                Icon(Icons.Rounded.SwapHoriz, contentDescription = "Swap device and target")
+                Icon(Icons.Rounded.SwapVert, contentDescription = "Swap device and target")
             }
+        }
 
+        // Row 2: Match to dropdown + compact Squig.link-style Auto EQ button
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             ExposedDropdownMenuBox(
                 expanded = targetExpanded,
                 onExpandedChange = { if (curves.size >= 2) targetExpanded = it },
                 modifier = Modifier.weight(1f)
             ) {
-                OutlinedTextField(
-                    value = targetCurve?.name ?: "None",
+                TextField(
+                    value = targetCurve?.name ?: "Select target",
                     onValueChange = {},
                     readOnly = true,
                     singleLine = true,
-                    label = { Text("Match to") },
+                    label = { Text("Match to (device or target)") },
                     trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = targetExpanded) },
-                    shape = RoundedCornerShape(18.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
-                    ),
+                    shape = MaterialTheme.shapes.medium,
+                    colors = tonalFieldColors,
                     modifier = Modifier
                         .menuAnchor(MenuAnchorType.PrimaryNotEditable)
                         .fillMaxWidth()
@@ -311,9 +365,7 @@ fun EqScreen(
                                 }
                             },
                             onClick = {
-                                if (item.id == sourceCurve?.id) {
-                                    onSelectMeasurementId(targetCurve?.id)
-                                }
+                                if (item.id == sourceCurve?.id) onSelectMeasurementId(targetCurve?.id)
                                 onSelectTargetId(item.id)
                                 targetExpanded = false
                             }
@@ -321,43 +373,29 @@ fun EqScreen(
                     }
                 }
             }
-        }
 
-        // Explicit AutoEQ button
-        Button(
-            onClick = ::runAutoEq,
-            enabled = sourceCurve != null && targetCurve != null,
-            shape = CircleShape,
-            modifier = Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(vertical = 12.dp)
-        ) {
-            Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text(if (solvedResult == null) "Run AutoEQ" else "Re-run AutoEQ")
+            FilledTonalButton(
+                onClick = ::runAutoEq,
+                enabled = sourceCurve != null && targetCurve != null,
+                shape = MaterialTheme.shapes.medium,
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp)
+            ) {
+                Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Auto EQ")
+            }
         }
 
         if (sourceCurve != null && targetCurve != null) {
-            if (sourceCurve.kind == CurveKind.MEASUREMENT &&
-                targetCurve.kind == CurveKind.MEASUREMENT &&
-                sourceCurve.source != targetCurve.source
-            ) {
-                Text(
-                    text = "Tip: Matching works most accurately when both devices come from the same measurement database/coupler.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 4.dp)
-                )
-            }
-
-            // Before / After EQ Overlay Chart
+            // Hero Before / After EQ Overlay Chart (extraLarge 28dp shape)
             ResponseChart(
                 curves = listOf(sourceCurve, targetCurve.copy(kind = CurveKind.TARGET)),
                 smoothing = 0.094f,
                 normalized = true,
-                chartHeight = 164.dp,
+                chartHeight = 166.dp,
                 headerLabel = solvedResult?.let {
                     String.format(Locale.US, "RMS %.2f → %.2f dB", it.rmsErrorBeforeDb, it.rmsErrorAfterDb)
-                } ?: "Tap Run AutoEQ to calculate correction",
+                } ?: "Tap Auto EQ to calculate correction",
                 badgeLabel = solvedResult?.let {
                     String.format(Locale.US, "Preamp %.1f dB", it.preampDb)
                 },
@@ -366,6 +404,181 @@ fun EqScreen(
                 interactive = true
             )
 
+            // Native A/B Sound Tools Lab (Music + Pink Noise + Tone Generator)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "A/B Sound Lab",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                SingleChoiceSegmentedButtonRow {
+                    SegmentedButton(
+                        selected = !abUseEq,
+                        onClick = { abUseEq = false },
+                        shape = SegmentedButtonDefaults.itemShape(0, 2)
+                    ) { Text("A · Raw", style = MaterialTheme.typography.labelLarge) }
+                    SegmentedButton(
+                        selected = abUseEq,
+                        onClick = { abUseEq = true },
+                        enabled = solvedResult != null,
+                        shape = SegmentedButtonDefaults.itemShape(1, 2)
+                    ) { Text("B · EQ", style = MaterialTheme.typography.labelLarge) }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                // Row 1: Local Music A/B
+                Surface(
+                    shape = groupedItemShape(0, 3),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.AudioFile, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = loadedMusicName ?: "Test with local music",
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (activeSound == SoundMode.MUSIC) {
+                                    if (abUseEq) "Playing · B (EQ active)" else "Playing · A (Original)"
+                                } else "Pick MP3/FLAC/WAV to compare A vs B",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (loadedMusicName != null) {
+                            FilledTonalIconButton(
+                                onClick = {
+                                    val playing = audioEngine.toggleMusicPlay()
+                                    activeSound = if (playing) SoundMode.MUSIC else SoundMode.NONE
+                                }
+                            ) {
+                                Icon(
+                                    if (activeSound == SoundMode.MUSIC) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    contentDescription = "Play or pause music"
+                                )
+                            }
+                        }
+                        FilledTonalButton(
+                            onClick = { musicPicker.launch(arrayOf("audio/*")) },
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                        ) { Text(if (loadedMusicName == null) "+ Music" else "Change") }
+                    }
+                }
+
+                // Row 2: Pink Noise A/B
+                Surface(
+                    shape = groupedItemShape(1, 3),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Pink Noise", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = if (activeSound == SoundMode.PINK_NOISE) {
+                                    if (abUseEq) "Playing · B (Biquad EQ)" else "Playing · A (Flat)"
+                                } else "Wideband tonal balance check",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        FilledTonalIconButton(
+                            onClick = {
+                                if (activeSound == SoundMode.PINK_NOISE) {
+                                    audioEngine.stopSynth()
+                                    activeSound = SoundMode.NONE
+                                } else {
+                                    audioEngine.startPinkNoise(scope)
+                                    activeSound = SoundMode.PINK_NOISE
+                                }
+                            }
+                        ) {
+                            Icon(
+                                if (activeSound == SoundMode.PINK_NOISE) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = "Play or pause pink noise"
+                            )
+                        }
+                    }
+                }
+
+                // Row 3: Sine Tone Generator (20 Hz - 20 kHz)
+                Surface(
+                    shape = groupedItemShape(2, 3),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text("Tone Generator", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    text = if (toneHz >= 1000.0) String.format(Locale.US, "%.2f kHz", toneHz / 1000.0)
+                                    else String.format(Locale.US, "%.0f Hz", toneHz),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            FilledTonalIconButton(
+                                onClick = {
+                                    if (activeSound == SoundMode.TONE) {
+                                        audioEngine.stopSynth()
+                                        activeSound = SoundMode.NONE
+                                    } else {
+                                        audioEngine.startTone(scope)
+                                        activeSound = SoundMode.TONE
+                                    }
+                                }
+                            ) {
+                                Icon(
+                                    if (activeSound == SoundMode.TONE) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    contentDescription = "Play or pause tone"
+                                )
+                            }
+                        }
+                        Slider(
+                            value = toneSlider,
+                            onValueChange = { toneSlider = it },
+                            valueRange = 0f..1f
+                        )
+                    }
+                }
+            }
+
+            // Solved Filters & Exports
             solvedResult?.let { result ->
                 Text(
                     text = "Solved filters (${result.filters.size})",
@@ -375,12 +588,12 @@ fun EqScreen(
                 )
 
                 Surface(
-                    shape = RoundedCornerShape(22.dp),
+                    shape = MaterialTheme.shapes.large,
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         if (result.filters.isEmpty()) {
@@ -397,29 +610,29 @@ fun EqScreen(
                                 ) {
                                     Text(
                                         text = "PK ${filter.index}",
-                                        style = MaterialTheme.typography.labelLarge,
+                                        style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.weight(0.9f)
+                                        modifier = Modifier.weight(0.85f)
                                     )
                                     Text(
                                         text = "${filter.frequencyHz.toInt()} Hz",
-                                        style = MaterialTheme.typography.labelLarge,
+                                        style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurface,
                                         modifier = Modifier.weight(1.2f)
                                     )
                                     Text(
                                         text = String.format(Locale.US, "%+.2f dB", filter.gainDb),
-                                        style = MaterialTheme.typography.labelLarge,
+                                        style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.primary,
                                         textAlign = TextAlign.End,
-                                        modifier = Modifier.weight(1.2f)
+                                        modifier = Modifier.weight(1.25f)
                                     )
                                     Text(
                                         text = String.format(Locale.US, "Q %.2f", filter.q),
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         textAlign = TextAlign.End,
-                                        modifier = Modifier.weight(1.0f)
+                                        modifier = Modifier.weight(0.95f)
                                     )
                                 }
                             }
@@ -427,7 +640,6 @@ fun EqScreen(
                     }
                 }
 
-                // Direct file-import apps (Wavelet / Poweramp EQ)
                 Text(
                     text = "Direct file import (.txt)",
                     style = MaterialTheme.typography.titleMedium,
@@ -467,14 +679,13 @@ fun EqScreen(
                                     shape = CircleShape,
                                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
                                 ) {
-                                    Text("Save", style = MaterialTheme.typography.labelMedium)
+                                    Text("Save", style = MaterialTheme.typography.labelLarge)
                                 }
                             }
                         }
                     }
                 }
 
-                // Companion apps without .txt import: Guided Manual Entry sheets
                 Text(
                     text = "Manual entry guides (companion apps)",
                     style = MaterialTheme.typography.titleMedium,
@@ -484,7 +695,7 @@ fun EqScreen(
                 val manualApps = listOf(
                     Triple(
                         "Moondrop Link PEQ",
-                        "No .txt import in Link — view band-by-band Fc / Gain / Q to type in Custom EQ",
+                        "Enter Fc / Gain / Q in Custom EQ (or use WebSerial Device PEQ on squig.link)",
                         EqExportTarget.MOONDROP_LINK
                     ),
                     Triple(
@@ -538,21 +749,13 @@ fun EqScreen(
                                                 result,
                                                 listOf(32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000)
                                             ).mapIndexed { i, b ->
-                                                Triple(
-                                                    "Band ${i + 1}",
-                                                    "${b.frequencyHz} Hz",
-                                                    String.format(Locale.US, "%+.1f dB", b.gainDb)
-                                                )
+                                                Triple("Band ${i + 1}", "${b.frequencyHz} Hz", String.format(Locale.US, "%+.1f dB", b.gainDb))
                                             }
                                             EqExportTarget.ROSELINK_OTHER -> EqExportEngine.toFixedBands(
                                                 result,
                                                 listOf(31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000)
                                             ).mapIndexed { i, b ->
-                                                Triple(
-                                                    "Band ${i + 1}",
-                                                    "${b.frequencyHz} Hz",
-                                                    String.format(Locale.US, "%+.1f dB", b.gainDb)
-                                                )
+                                                Triple("Band ${i + 1}", "${b.frequencyHz} Hz", String.format(Locale.US, "%+.1f dB", b.gainDb))
                                             }
                                         }
                                         manualGuide = ManualGuideState(
@@ -566,7 +769,7 @@ fun EqScreen(
                                     shape = CircleShape,
                                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
                                 ) {
-                                    Text("Guide", style = MaterialTheme.typography.labelMedium)
+                                    Text("Guide", style = MaterialTheme.typography.labelLarge)
                                 }
                             }
                         }
@@ -575,12 +778,12 @@ fun EqScreen(
             }
         } else {
             Surface(
-                shape = RoundedCornerShape(24.dp),
+                shape = MaterialTheme.shapes.large,
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = "Add at least two curves (any earphones or targets) to run AutoEQ.",
+                    text = "Add at least two curves (any earphones or targets) to run AutoEQ and A/B audio testing.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(20.dp)
@@ -588,7 +791,7 @@ fun EqScreen(
             }
         }
 
-        Spacer(Modifier.height(108.dp))
+        Spacer(Modifier.height(bottomPadding + 16.dp))
     }
 
     manualGuide?.let { guide ->
@@ -611,7 +814,7 @@ fun EqScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Surface(
-                    shape = RoundedCornerShape(20.dp),
+                    shape = MaterialTheme.shapes.large,
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -624,9 +827,9 @@ fun EqScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text(slot, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(freq, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
-                                Text(valStr, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                                Text(slot, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(freq, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurface)
+                                Text(valStr, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                             }
                         }
                     }

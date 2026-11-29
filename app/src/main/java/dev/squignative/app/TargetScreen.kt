@@ -18,8 +18,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.Dp
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -42,6 +44,7 @@ fun TargetScreen(
     referenceMeasurement: ResponseCurve? = null,
     externalSaveTrigger: Int = 0,
     onSaveTarget: (ResponseCurve) -> Unit,
+    bottomPadding: Dp = 96.dp,
     onFabCollapseChange: (Boolean) -> Unit = {}
 ) {
     var name by rememberSaveable { mutableStateOf("Balanced") }
@@ -112,18 +115,19 @@ fun TargetScreen(
             interactive = true
         )
 
-        // Tonal rounded Target Name field
-        OutlinedTextField(
+        // Borderless tonal Target Name field (M3 medium 14dp shape)
+        TextField(
             value = name,
             onValueChange = { name = it },
             label = { Text("Target name") },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
-            shape = RoundedCornerShape(18.dp),
-            colors = OutlinedTextFieldDefaults.colors(
+            shape = MaterialTheme.shapes.medium,
+            colors = TextFieldDefaults.colors(
                 focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
+                focusedIndicatorColor = Color.Transparent,
+                unfocusedIndicatorColor = Color.Transparent
             )
         )
 
@@ -137,6 +141,7 @@ fun TargetScreen(
                     selected = selectedPresetId == preset.id,
                     onClick = { applyPreset(preset) },
                     shape = CircleShape,
+                    border = null,
                     label = { Text(preset.name) },
                     colors = FilterChipDefaults.filterChipColors(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -192,7 +197,7 @@ fun TargetScreen(
             )
         }
 
-        Spacer(Modifier.height(108.dp))
+        Spacer(Modifier.height(bottomPadding + 16.dp))
     }
 }
 
@@ -232,7 +237,7 @@ private fun ExpressiveSliderRow(
                 )
                 Text(
                     text = formatted,
-                    style = MaterialTheme.typography.labelLarge,
+                    style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary
                 )
             }
