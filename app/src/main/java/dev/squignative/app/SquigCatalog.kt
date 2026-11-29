@@ -1,6 +1,6 @@
 package dev.squignative.app
-import androidx.compose.material3.IconButton
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.IconButton
 
 import android.content.Context
 import android.content.Intent
@@ -34,8 +34,6 @@ import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -685,23 +683,15 @@ fun SquigCatalogScreen(
                     .padding(horizontal = AppSpacing.lg, vertical = AppSpacing.xs),
                 verticalArrangement = Arrangement.spacedBy(AppSpacing.md)
             ) {
-                // 2.1 Single continuous pill segmented control: Device / Target | Published Targets
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    SegmentedButton(
-                        selected = selectedTab == CatalogTab.MEASUREMENTS,
-                        onClick = { selectedTab = CatalogTab.MEASUREMENTS },
-                        shape = SegmentedButtonDefaults.itemShape(0, 2)
-                    ) {
-                        Text("Device / Target", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    SegmentedButton(
-                        selected = selectedTab == CatalogTab.TARGETS,
-                        onClick = { selectedTab = CatalogTab.TARGETS },
-                        shape = SegmentedButtonDefaults.itemShape(1, 2)
-                    ) {
-                        Text("Published Targets", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
+                // 2.1 Borderless M3E pill toggle (Photos / Collections style): Device / Target | Published Targets
+                ExpressiveToggleGroup(
+                    options = listOf("Device / Target", "Published Targets"),
+                    selectedIndex = if (selectedTab == CatalogTab.MEASUREMENTS) 0 else 1,
+                    onSelect = { idx ->
+                        selectedTab = if (idx == 0) CatalogTab.MEASUREMENTS else CatalogTab.TARGETS
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
 
                 // 2.2 Clean single-line borderless tonal Search bar ("Search") + Clear + Refresh
                 Row(

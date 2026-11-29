@@ -464,19 +464,13 @@ fun EqScreen(
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                SingleChoiceSegmentedButtonRow {
-                    SegmentedButton(
-                        selected = !abUseEq,
-                        onClick = { abUseEq = false },
-                        shape = SegmentedButtonDefaults.itemShape(0, 2)
-                    ) { Text("A · Raw", style = MaterialTheme.typography.labelLarge) }
-                    SegmentedButton(
-                        selected = abUseEq,
-                        onClick = { abUseEq = true },
-                        enabled = solvedResult != null,
-                        shape = SegmentedButtonDefaults.itemShape(1, 2)
-                    ) { Text("B · EQ", style = MaterialTheme.typography.labelLarge) }
-                }
+                ExpressiveToggleGroup(
+                    options = listOf("A · Raw", "B · EQ"),
+                    selectedIndex = if (abUseEq) 1 else 0,
+                    onSelect = { idx -> abUseEq = (idx == 1) },
+                    enabledIndices = if (solvedResult != null) setOf(0, 1) else setOf(0),
+                    compact = true
+                )
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {

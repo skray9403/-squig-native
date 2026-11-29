@@ -133,30 +133,14 @@ fun SettingsScreen(
                     shape = groupedItemShape(0, 1),
                     color = MaterialTheme.colorScheme.surfaceContainerLow
                 ) {
-                    SingleChoiceSegmentedButtonRow(
+                    ExpressiveToggleGroup(
+                        options = listOf("System", "Light", "Dark"),
+                        selectedIndex = ThemeMode.entries.indexOf(themeMode).coerceAtLeast(0),
+                        onSelect = { idx -> onThemeModeChange(ThemeMode.entries[idx]) },
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 14.dp, vertical = 14.dp)
-                    ) {
-                        ThemeMode.entries.forEachIndexed { index, mode ->
-                            SegmentedButton(
-                                selected = themeMode == mode,
-                                onClick = { onThemeModeChange(mode) },
-                                shape = SegmentedButtonDefaults.itemShape(
-                                    index = index,
-                                    count = ThemeMode.entries.size
-                                )
-                            ) {
-                                Text(
-                                    when (mode) {
-                                        ThemeMode.SYSTEM -> "System"
-                                        ThemeMode.LIGHT -> "Light"
-                                        ThemeMode.DARK -> "Dark"
-                                    }
-                                )
-                            }
-                        }
-                    }
+                    )
                 }
             }
 
