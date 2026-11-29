@@ -70,15 +70,23 @@ fun EqScreen(
         onFabCollapseChange(scrollState.value > thresholdPx)
     }
 
-    val measurements = remember(curves) { curves.filter { it.kind == CurveKind.MEASUREMENT } }
-    val targets = remember(curves) { curves.filter { it.kind == CurveKind.TARGET } }
-
+    val measurements = remember(curves) {
+        curves.filter { it.kind == CurveKind.MEASUREMENT }.ifEmpty { curves }
+    }
     val measurement = measurements.firstOrNull { it.id == selectedMeasurementId }
         ?: measurements.firstOrNull { it.visible }
         ?: measurements.firstOrNull()
-    val target = targets.firstOrNull { it.id == selectedTargetId }
-        ?: targets.firstOrNull { it.visible }
-        ?: targets.firstOrNull()
+
+    // Allow matching to any Target curve OR another device Measurement (device-to-device AutoEQ)
+    val targetCandidates = remember(curves, measurement?.id) {
+        val others = curves.filter { it.id != measurement?.id }
+        val targetCurves = others.filter { it.kind == CurveKind.TARGET }
+        val otherDevices = others.filter { it.kind == CurveKind.MEASUREMENT }
+        targetCurves + otherDevices
+    }
+    val target = targetCandidates.firstOrNull { it.id == selectedTargetId }
+        ?: targetCandidates.firstOrNull { it.visible }
+        ?: targetCandidates.firstOrNull()
 
     val result = remember(measurement, target) {
         if (measurement != null && target != null) EqGenerator.generate(measurement, target) else null
@@ -210,7 +218,7 @@ fun EqScreen(
                     onValueChange = {},
                     readOnly = true,
                     singleLine = true,
-                    label = { Text("Measurement") },
+                    label = { Text("My device") },
                     trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = measExpanded) },
                     shape = RoundedCornerShape(18.dp),
                     colors = OutlinedTextFieldDefaults.colors(
@@ -240,7 +248,7 @@ fun EqScreen(
 
             ExposedDropdownMenuBox(
                 expanded = targetExpanded,
-                onExpandedChange = { if (targets.isNotEmpty()) targetExpanded = it },
+                onExpandedChange = { if (targetCandidates.isNotEmpty()) targetExpanded = it },
                 modifier = Modifier.weight(1f)
             ) {
                 OutlinedTextField(
@@ -248,7 +256,7 @@ fun EqScreen(
                     onValueChange = {},
                     readOnly = true,
                     singleLine = true,
-                    label = { Text("Target") },
+                    label = { Text("Match target / device") },
                     trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = targetExpanded) },
                     shape = RoundedCornerShape(18.dp),
                     colors = OutlinedTextFieldDefaults.colors(
@@ -264,9 +272,20 @@ fun EqScreen(
                     expanded = targetExpanded,
                     onDismissRequest = { targetExpanded = false }
                 ) {
-                    targets.forEach { item ->
+                    targetCandidates.forEach { item ->
                         DropdownMenuItem(
-                            text = { Text(item.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            text = {
+                                Column {
+                                    Text(item.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        text = if (item.kind == CurveKind.TARGET) "Target" else "Device · ${item.source}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            },
                             onClick = {
                                 onSelectTargetId(item.id)
                                 targetExpanded = false
@@ -278,9 +297,21 @@ fun EqScreen(
         }
 
         if (result != null && measurement != null && target != null) {
-            // Before / After EQ Overlay Chart
+            if (measurement.kind == CurveKind.MEASUREMENT &&
+                target.kind == CurveKind.MEASUREMENT &&
+                measurement.source != target.source
+            ) {
+                Text(
+                    text = "Tip: Matching works most accurately when both devices come from the same measurement database/coupler.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
+            }
+
+            // Before / After EQ Overlay Chart (target displayed dashed even when matching another device)
             ResponseChart(
-                curves = listOf(measurement, target),
+                curves = listOf(measurement, target.copy(kind = CurveKind.TARGET)),
                 smoothing = 0.094f,
                 normalized = true,
                 chartHeight = 160.dp,
@@ -429,7 +460,7 @@ fun EqScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = "Add at least one measurement and one target curve to generate a parametric EQ.",
+                    text = "Add at least two curves (a device plus a target or second device) to generate an AutoEQ match.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(20.dp)

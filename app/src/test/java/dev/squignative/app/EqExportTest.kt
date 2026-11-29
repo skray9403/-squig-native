@@ -52,4 +52,19 @@ class EqExportTest {
         assertEquals(listOf(32, 1000, 16000), bands.map { it.frequencyHz })
         assertTrue(bands.all { it.gainDb.isFinite() })
     }
+
+    @Test
+    fun deviceToDeviceAutoEqExportSupportsMeasurementAsTarget() {
+        val samples = DemoData.samples()
+        val deviceA = samples.first { it.kind == CurveKind.MEASUREMENT }
+        val deviceB = deviceA.copy(
+            id = "device-b",
+            name = "Reference IEM B",
+            points = deviceA.points.map { it.copy(db = it.db + 2.0) }
+        )
+        val result = EqGenerator.generate(deviceA, deviceB)
+        val document = EqExportEngine.create(EqExportTarget.MOONDROP_LINK, deviceA, deviceB, result)
+        assertTrue(document.text.contains("Preamp:"))
+        assertEquals(10, document.text.lineSequence().count { it.startsWith("Filter ") })
+    }
 }

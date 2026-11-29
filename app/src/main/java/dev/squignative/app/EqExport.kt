@@ -48,8 +48,7 @@ object EqExportEngine {
         target: ResponseCurve,
         result: PeqResult
     ): EqExportDocument {
-        require(measurement.kind == CurveKind.MEASUREMENT) { "Select a measurement curve." }
-        require(target.kind == CurveKind.TARGET) { "Select a target curve." }
+        require(measurement.id != target.id) { "Select two different curves to match." }
         require(measurement.points.size >= 2 && target.points.size >= 2) { "Both curves need at least two valid points." }
 
         return when (destination) {
