@@ -1,5 +1,6 @@
 package dev.squignative.app
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -9,11 +10,14 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.audiofx.AudioEffect
 import android.media.audiofx.DynamicsProcessing
+import android.media.audiofx.PresetReverb
+import android.media.audiofx.Virtualizer
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -21,8 +25,15 @@ import android.os.Looper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.ln
+import kotlin.math.roundToInt
 
 data class SystemEqStatus(
     val running: Boolean = false,
@@ -30,31 +41,41 @@ data class SystemEqStatus(
     val limiterEnabled: Boolean = true,
     val autoSwitchEnabled: Boolean = true,
     val connectedOutput: ConnectedAudioOutput = ConnectedAudioOutput("speaker:builtin", "Phone speaker", "Speaker"),
+    val activeMode: String = "Default",
+    val volumePercent: Int = 50,
     val activeProfile: SavedEqProfile? = null,
-    val attachedSessionCount: Int = 0
+    val attachedSessionCount: Int = 0,
+    val hasDumpPermission: Boolean = false
 )
 
 /**
- * Wavelet / Poweramp-style System-Wide Equalizer Foreground Service.
- * - Attaches 31-band DynamicsProcessing (PreEq + InputGain preamp + Limiter) to active player
- *   audio sessions (Spotify, YouTube Music, local players) plus global output mix fallback.
- * - Monitors Bluetooth, USB-C, and 3.5 mm outputs via AudioDeviceCallback and auto-switches
- *   to the bound EQ profile whenever a known device connects.
+ * Full Wavelet + Poweramp-style System-Wide Equalizer Foreground Service:
+ * - 31-band fixed-cutoff DynamicsProcessing PreEq (AutoEQ + Manual 9-band GEQ + Bass/Treble + ISO 226 Equal Loudness)
+ * - 2-band Multiband Compressor (MBC) for Bass Tuner (Natural / Transient / Sustain)
+ * - Per-channel L/R Channel Balance + Auto Preamp Attenuator
+ * - Full Configurable Limiter (Threshold, Attack, Release, Ratio, Post-gain)
+ * - PresetReverb & Virtualizer spatial effects
+ * - Per-device (BT / USB-C / 3.5 mm), Mode, and Volume-Tier auto-switching
+ * - Optional ADB DUMP Enhanced Session Detection for stubborn players
  */
 class SystemEqService : Service() {
     companion object {
         private const val CHANNEL_ID = "squig_system_eq"
         private const val NOTIF_ID = 4201
+        private const val ACTION_VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION"
 
         const val ACTION_START = "dev.squignative.app.action.START_EQ"
         const val ACTION_STOP = "dev.squignative.app.action.STOP_EQ"
         const val ACTION_TOGGLE_BYPASS = "dev.squignative.app.action.TOGGLE_BYPASS"
         const val ACTION_REFRESH_PROFILE = "dev.squignative.app.action.REFRESH_PROFILE"
+        const val ACTION_SET_MODE = "dev.squignative.app.action.SET_MODE"
+        const val EXTRA_MODE = "extra_mode"
 
-        // 31-band ISO-style log-spaced frequencies (20 Hz to 18 kHz) for smooth DynamicsProcessing curve matching
         private val BAND_FREQUENCIES: FloatArray = FloatArray(31) { i ->
             (20.0 * exp(i.toDouble() / 30.0 * ln(18000.0 / 20.0))).toFloat()
         }
+
+        private val SESSION_ID_REGEX = Regex("""session(?:Id)?\s*[=:]\s*(\d+)""", RegexOption.IGNORE_CASE)
 
         private val _status = MutableStateFlow(SystemEqStatus())
         val status: StateFlow<SystemEqStatus> = _status.asStateFlow()
@@ -73,32 +94,78 @@ class SystemEqService : Service() {
             context.startService(intent)
         }
 
+        fun toggleBypass(context: Context) {
+            if (!_status.value.running) {
+                start(context)
+                return
+            }
+            val intent = Intent(context, SystemEqService::class.java).setAction(ACTION_TOGGLE_BYPASS)
+            context.startService(intent)
+        }
+
         fun refresh(context: Context) {
             if (!_status.value.running) return
             val intent = Intent(context, SystemEqService::class.java).setAction(ACTION_REFRESH_PROFILE)
             context.startService(intent)
         }
 
+        fun setMode(context: Context, modeName: String) {
+            DeviceProfileStore.saveActiveMode(context, modeName)
+            if (!_status.value.running) {
+                _status.value = _status.value.copy(activeMode = modeName)
+                return
+            }
+            val intent = Intent(context, SystemEqService::class.java)
+                .setAction(ACTION_SET_MODE)
+                .putExtra(EXTRA_MODE, modeName)
+            context.startService(intent)
+        }
+
+        fun hasDumpPermission(context: Context): Boolean =
+            context.checkSelfPermission(Manifest.permission.DUMP) == PackageManager.PERMISSION_GRANTED
+
         fun probeCurrentOutput(context: Context): ConnectedAudioOutput {
             val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
                 ?: return ConnectedAudioOutput("speaker:builtin", "Phone speaker", "Speaker")
             return DeviceProfileStore.detectPreferredOutput(am.getDevices(AudioManager.GET_DEVICES_OUTPUTS))
         }
+
+        fun probeVolumePercent(context: Context): Int {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return 50
+            val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, max)
+            return ((cur.toDouble() / max.toDouble()) * 100.0).roundToInt().coerceIn(0, 100)
+        }
     }
+
+    private data class SessionChain(
+        val dp: DynamicsProcessing,
+        var reverb: PresetReverb? = null,
+        @Suppress("DEPRECATION")
+        var virtualizer: Virtualizer? = null
+    )
 
     private lateinit var audioManager: AudioManager
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val sessionEffects = linkedMapOf<Int, DynamicsProcessing>()
+    private val sessionChains = linkedMapOf<Int, SessionChain>()
+    private val dumpExecutor = Executors.newSingleThreadScheduledExecutor()
+    private var dumpTask: ScheduledFuture<*>? = null
 
     private var eqEnabled = true
-    private var limiterEnabled = true
     private var autoSwitchEnabled = true
+    private var activeMode = "Default"
+    private var volumePercent = 50
     private var activeProfile: SavedEqProfile? = null
+    private var dspConfig: DspRackConfig = DspRackConfig()
     private var connectedOutput = ConnectedAudioOutput("speaker:builtin", "Phone speaker", "Speaker")
 
     private val sessionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val action = intent?.action ?: return
+            if (action == ACTION_VOLUME_CHANGED) {
+                handleVolumeChanged()
+                return
+            }
             val sessionId = intent.getIntExtra(AudioEffect.EXTRA_AUDIO_SESSION, -1)
             if (sessionId <= 0) return
             when (action) {
@@ -128,8 +195,10 @@ class SystemEqService : Service() {
         super.onCreate()
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         createNotificationChannel()
-        limiterEnabled = DeviceProfileStore.loadLimiterEnabled(this)
+        dspConfig = DspRackStore.load(this)
         autoSwitchEnabled = DeviceProfileStore.loadAutoSwitchEnabled(this)
+        activeMode = DeviceProfileStore.loadActiveMode(this)
+        volumePercent = currentMusicVolumePercent()
         loadActiveProfileFromStore()
         connectedOutput = DeviceProfileStore.detectPreferredOutput(
             audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
@@ -138,6 +207,7 @@ class SystemEqService : Service() {
         val filter = IntentFilter().apply {
             addAction(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION)
             addAction(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION)
+            addAction(ACTION_VOLUME_CHANGED)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(sessionReceiver, filter, RECEIVER_EXPORTED)
@@ -147,10 +217,11 @@ class SystemEqService : Service() {
         }
         audioManager.registerAudioDeviceCallback(deviceCallback, mainHandler)
 
-        // Attach to global output mix (session 0) as universal fallback for 3.5mm / USB-C / BT
+        // Attach to global output mix (session 0) as universal fallback
         attachToSession(0)
-        autoMatchDeviceProfileIfEnabled()
+        autoMatchProfileIfEnabled()
         applyProfileToAllSessions()
+        startEnhancedDumpPollingIfPermitted()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -163,18 +234,31 @@ class SystemEqService : Service() {
                 eqEnabled = !eqEnabled
                 applyProfileToAllSessions()
             }
-            ACTION_REFRESH_PROFILE -> {
-                limiterEnabled = DeviceProfileStore.loadLimiterEnabled(this)
-                autoSwitchEnabled = DeviceProfileStore.loadAutoSwitchEnabled(this)
-                loadActiveProfileFromStore()
+            ACTION_SET_MODE -> {
+                activeMode = intent.getStringExtra(EXTRA_MODE)?.ifBlank { "Default" }
+                    ?: DeviceProfileStore.loadActiveMode(this)
+                volumePercent = currentMusicVolumePercent()
+                resolveProfileForCurrentContext()
                 applyProfileToAllSessions()
             }
-            else -> {
-                limiterEnabled = DeviceProfileStore.loadLimiterEnabled(this)
+            ACTION_REFRESH_PROFILE -> {
+                dspConfig = DspRackStore.load(this)
                 autoSwitchEnabled = DeviceProfileStore.loadAutoSwitchEnabled(this)
+                activeMode = DeviceProfileStore.loadActiveMode(this)
+                volumePercent = currentMusicVolumePercent()
                 loadActiveProfileFromStore()
-                autoMatchDeviceProfileIfEnabled()
                 applyProfileToAllSessions()
+                startEnhancedDumpPollingIfPermitted()
+            }
+            else -> {
+                dspConfig = DspRackStore.load(this)
+                autoSwitchEnabled = DeviceProfileStore.loadAutoSwitchEnabled(this)
+                activeMode = DeviceProfileStore.loadActiveMode(this)
+                volumePercent = currentMusicVolumePercent()
+                loadActiveProfileFromStore()
+                autoMatchProfileIfEnabled()
+                applyProfileToAllSessions()
+                startEnhancedDumpPollingIfPermitted()
             }
         }
         startForeground(NOTIF_ID, buildNotification())
@@ -183,15 +267,77 @@ class SystemEqService : Service() {
     }
 
     override fun onDestroy() {
+        dumpTask?.cancel(true)
+        dumpExecutor.shutdownNow()
         runCatching { unregisterReceiver(sessionReceiver) }
         runCatching { audioManager.unregisterAudioDeviceCallback(deviceCallback) }
-        sessionEffects.values.forEach { dp -> runCatching { dp.release() } }
-        sessionEffects.clear()
+        sessionChains.values.forEach { releaseChain(it) }
+        sessionChains.clear()
         _status.value = _status.value.copy(running = false, attachedSessionCount = 0)
+        SystemEqTileService.requestRefresh(this)
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun startEnhancedDumpPollingIfPermitted() {
+        if (dumpTask != null || !hasDumpPermission(this)) return
+        dumpTask = dumpExecutor.scheduleWithFixedDelay({
+            runCatching {
+                val proc = Runtime.getRuntime().exec(arrayOf("dumpsys", "media.audio_flinger"))
+                val discovered = linkedSetOf<Int>()
+                BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
+                    var line: String?
+                    while (reader.readLine().also { line = it } != null) {
+                        val l = line ?: continue
+                        if (l.contains("session", ignoreCase = true) &&
+                            (l.contains("active", ignoreCase = true) || l.contains("track", ignoreCase = true))
+                        ) {
+                            SESSION_ID_REGEX.findAll(l).forEach { m ->
+                                val sid = m.groupValues[1].toIntOrNull() ?: 0
+                                if (sid > 0) discovered += sid
+                            }
+                        }
+                    }
+                }
+                proc.destroy()
+                if (discovered.isNotEmpty()) {
+                    mainHandler.post {
+                        var added = false
+                        discovered.forEach { sid ->
+                            if (!sessionChains.containsKey(sid)) {
+                                attachToSession(sid)
+                                added = true
+                            }
+                        }
+                        if (added) publishStatus()
+                    }
+                }
+            }
+        }, 2, 3, TimeUnit.SECONDS)
+    }
+
+    private fun currentMusicVolumePercent(): Int {
+        val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val cur = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, max)
+        return ((cur.toDouble() / max.toDouble()) * 100.0).roundToInt().coerceIn(0, 100)
+    }
+
+    private fun handleVolumeChanged() {
+        val nextVol = currentMusicVolumePercent()
+        if (nextVol == volumePercent) return
+        volumePercent = nextVol
+        val prevId = activeProfile?.id
+        if (autoSwitchEnabled) {
+            resolveProfileForCurrentContext()
+        }
+        // Always reapply if profile changed OR continuous ISO 226 Equal Loudness is enabled
+        if (activeProfile?.id != prevId || dspConfig.equalLoudnessEnabled) {
+            applyProfileToAllSessions()
+            updateNotification()
+        }
+        publishStatus()
+    }
 
     private fun refreshConnectedOutput() {
         val next = DeviceProfileStore.detectPreferredOutput(
@@ -199,7 +345,8 @@ class SystemEqService : Service() {
         )
         if (next.deviceKey != connectedOutput.deviceKey) {
             connectedOutput = next
-            autoMatchDeviceProfileIfEnabled()
+            volumePercent = currentMusicVolumePercent()
+            autoMatchProfileIfEnabled()
             applyProfileToAllSessions()
             updateNotification()
             publishStatus()
@@ -212,92 +359,190 @@ class SystemEqService : Service() {
         activeProfile = profiles.firstOrNull { it.id == activeId } ?: profiles.firstOrNull()
     }
 
-    private fun autoMatchDeviceProfileIfEnabled() {
+    private fun autoMatchProfileIfEnabled() {
         if (!autoSwitchEnabled) return
+        resolveProfileForCurrentContext()
+    }
+
+    private fun resolveProfileForCurrentContext() {
         val profiles = DeviceProfileStore.loadProfiles(this)
-        val matched = profiles.firstOrNull { it.boundDeviceKey == connectedOutput.deviceKey }
+        val fallbackId = DeviceProfileStore.loadActiveProfileId(this)
+        val matched = DeviceProfileStore.resolveBestProfile(
+            profiles = profiles,
+            deviceKey = connectedOutput.deviceKey,
+            activeMode = activeMode,
+            volumePercent = volumePercent,
+            fallbackProfileId = fallbackId
+        )
         if (matched != null) {
             activeProfile = matched
-            DeviceProfileStore.savePrefs(this, matched.id, limiterEnabled, autoSwitchEnabled)
+            DeviceProfileStore.savePrefs(this, matched.id, dspConfig.limiterEnabled, autoSwitchEnabled)
         }
     }
 
     private fun attachToSession(sessionId: Int) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
-        if (sessionEffects.containsKey(sessionId)) return
+        if (sessionChains.containsKey(sessionId)) return
         runCatching {
+            val initPreEq = DynamicsProcessing.Eq(true, true, BAND_FREQUENCIES.size).apply {
+                for (i in BAND_FREQUENCIES.indices) {
+                    setBand(i, DynamicsProcessing.EqBand(true, BAND_FREQUENCIES[i], 0f))
+                }
+            }
+            val initMbc = DynamicsProcessing.Mbc(true, false, 2).apply {
+                setBand(0, DynamicsProcessing.MbcBand(true, 100f, 10f, 80f, 1f, 0f, 6f, -90f, 1f, 0f, 0f))
+                setBand(1, DynamicsProcessing.MbcBand(true, 20000f, 10f, 80f, 1f, 0f, 6f, -90f, 1f, 0f, 0f))
+            }
             val cfg = DynamicsProcessing.Config.Builder(
                 DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
                 2,
                 true, BAND_FREQUENCIES.size,
-                false, 0,
+                true, 2,
                 false, 0,
                 true
-            ).build()
+            )
+                .setPreEqAllChannelsTo(initPreEq)
+                .setMbcAllChannelsTo(initMbc)
+                .build()
             val dp = DynamicsProcessing(0, sessionId, cfg).apply {
-                enabled = eqEnabled && activeProfile != null
+                enabled = eqEnabled && DspRackMath.hasAnyActiveEffect(activeProfile, dspConfig)
             }
-            sessionEffects[sessionId] = dp
-            applyProfileToEffect(dp)
+            val chain = SessionChain(dp = dp)
+            sessionChains[sessionId] = chain
+            applyProfileToChain(sessionId, chain)
         }
     }
 
+    private fun releaseChain(chain: SessionChain) {
+        runCatching { chain.dp.release() }
+        runCatching { chain.reverb?.release() }
+        runCatching { chain.virtualizer?.release() }
+    }
+
     private fun releaseSession(sessionId: Int) {
-        sessionEffects.remove(sessionId)?.let { dp -> runCatching { dp.release() } }
+        sessionChains.remove(sessionId)?.let { releaseChain(it) }
     }
 
     private fun applyProfileToAllSessions() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
-        val iterator = sessionEffects.entries.iterator()
+        val iterator = sessionChains.entries.iterator()
         while (iterator.hasNext()) {
             val entry = iterator.next()
-            val ok = runCatching { applyProfileToEffect(entry.value) }.isSuccess
+            val ok = runCatching { applyProfileToChain(entry.key, entry.value) }.isSuccess
             if (!ok) {
-                runCatching { entry.value.release() }
+                releaseChain(entry.value)
                 iterator.remove()
             }
         }
     }
 
-    private fun applyProfileToEffect(dp: DynamicsProcessing) {
+    @Suppress("DEPRECATION")
+    private fun applyProfileToChain(sessionId: Int, chain: SessionChain) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
+        val dp = chain.dp
         val profile = activeProfile
-        val shouldEnable = eqEnabled && profile != null
-        val preEq = DynamicsProcessing.Eq(true, shouldEnable, BAND_FREQUENCIES.size)
+        val cfg = dspConfig
+        val shouldEnable = eqEnabled && DspRackMath.hasAnyActiveEffect(profile, cfg)
+
+        // 1. 31-band PreEq: AutoEQ + Manual 9-band GEQ + Bass/Treble + ISO 226 Equal Loudness + Natural Bass Tuner
         for (i in BAND_FREQUENCIES.indices) {
-            val gain = if (shouldEnable && profile != null) {
-                EqGenerator.combinedResponseDb(BAND_FREQUENCIES[i].toDouble(), profile.filters)
+            val gain = if (shouldEnable) {
+                DspRackMath.combinedBandGainDb(BAND_FREQUENCIES[i].toDouble(), profile, cfg, volumePercent)
                     .toFloat()
                     .coerceIn(-15f, 15f)
             } else 0f
-            preEq.setBand(i, DynamicsProcessing.EqBand(true, BAND_FREQUENCIES[i], gain))
+            dp.setPreEqBandAllChannelsTo(i, DynamicsProcessing.EqBand(true, BAND_FREQUENCIES[i], gain))
         }
-        dp.setPreEqAllChannelsTo(preEq)
-        dp.setInputGainAllChannelsTo(if (shouldEnable && profile != null) profile.preampDb.toFloat() else 0f)
+
+        // 2. Per-channel input gain: Auto Preamp Attenuator + Manual Offset + L/R Channel Balance
+        val baseInputGain = if (shouldEnable) DspRackMath.computeInputGainDb(profile, cfg, volumePercent) else 0f
+        val bal = cfg.channelBalance.coerceIn(-1f, 1f)
+        val leftAtten = if (shouldEnable && bal > 0f) -12f * bal else 0f
+        val rightAtten = if (shouldEnable && bal < 0f) -12f * abs(bal) else 0f
+        dp.setInputGainbyChannel(0, baseInputGain + leftAtten)
+        dp.setInputGainbyChannel(1, baseInputGain + rightAtten)
+
+        // 3. 2-band MBC for Bass Tuner (Transient / Sustain modes)
+        val useMbcBass = shouldEnable && cfg.bassTunerEnabled && cfg.bassTunerMode != BassTunerMode.NATURAL
+        val mbc = DynamicsProcessing.Mbc(true, useMbcBass, 2)
+        if (useMbcBass) {
+            val cutoff = cfg.bassTunerCutoffHz.coerceIn(60f, 200f)
+            val isTransient = cfg.bassTunerMode == BassTunerMode.TRANSIENT
+            val attack = if (isTransient) 5f else 35f
+            val release = if (isTransient) 45f else 140f
+            val ratio = if (isTransient) 2.4f else 3.0f
+            val threshold = if (isTransient) -16f else -20f
+            mbc.setBand(
+                0,
+                DynamicsProcessing.MbcBand(
+                    true, cutoff, attack, release, ratio, threshold, 6f, -90f, 1f, 0f,
+                    cfg.bassTunerPostGainDb.coerceIn(-9f, 9f)
+                )
+            )
+            mbc.setBand(
+                1,
+                DynamicsProcessing.MbcBand(true, 20000f, 10f, 80f, 1f, 0f, 6f, -90f, 1f, 0f, 0f)
+            )
+        } else {
+            mbc.setBand(0, DynamicsProcessing.MbcBand(true, 100f, 10f, 80f, 1f, 0f, 6f, -90f, 1f, 0f, 0f))
+            mbc.setBand(1, DynamicsProcessing.MbcBand(true, 20000f, 10f, 80f, 1f, 0f, 6f, -90f, 1f, 0f, 0f))
+        }
+        dp.setMbcAllChannelsTo(mbc)
+
+        // 4. Full Configurable Limiter
         val limiter = DynamicsProcessing.Limiter(
             true,
-            limiterEnabled && shouldEnable,
+            cfg.limiterEnabled && shouldEnable,
             0,
-            1f,
-            40f,
-            10f,
-            -0.5f,
-            0f
+            cfg.limiterAttackMs.coerceIn(1f, 50f),
+            cfg.limiterReleaseMs.coerceIn(10f, 300f),
+            cfg.limiterRatio.coerceIn(1f, 10f),
+            cfg.limiterThresholdDb.coerceIn(-20f, 0f),
+            cfg.limiterPostGainDb.coerceIn(-6f, 6f)
         )
         dp.setLimiterAllChannelsTo(limiter)
         dp.enabled = shouldEnable
+
+        // 5. Reverberation (PresetReverb)
+        val wantReverb = shouldEnable && cfg.reverbPreset != ReverbPresetOption.NONE
+        if (wantReverb) {
+            runCatching {
+                val rev = chain.reverb ?: PresetReverb(0, sessionId).also { chain.reverb = it }
+                rev.preset = cfg.reverbPreset.presetId
+                rev.enabled = true
+            }
+        } else {
+            chain.reverb?.let { rev -> runCatching { rev.enabled = false } }
+        }
+
+        // 6. Virtualizer (Spatializer)
+        val wantVirt = shouldEnable && cfg.virtualizerEnabled
+        if (wantVirt) {
+            runCatching {
+                val virt = chain.virtualizer ?: Virtualizer(0, sessionId).also { chain.virtualizer = it }
+                val str = (cfg.virtualizerStrength.coerceIn(0f, 1f) * 1000f).roundToInt().toShort()
+                if (virt.strengthSupported) virt.setStrength(str)
+                virt.enabled = true
+            }
+        } else {
+            chain.virtualizer?.let { virt -> runCatching { virt.enabled = false } }
+        }
     }
 
     private fun publishStatus() {
         _status.value = SystemEqStatus(
             running = true,
             eqEnabled = eqEnabled,
-            limiterEnabled = limiterEnabled,
+            limiterEnabled = dspConfig.limiterEnabled,
             autoSwitchEnabled = autoSwitchEnabled,
             connectedOutput = connectedOutput,
+            activeMode = activeMode,
+            volumePercent = volumePercent,
             activeProfile = activeProfile,
-            attachedSessionCount = sessionEffects.size
+            attachedSessionCount = sessionChains.size,
+            hasDumpPermission = hasDumpPermission(this)
         )
+        SystemEqTileService.requestRefresh(this)
     }
 
     private fun createNotificationChannel() {
@@ -308,7 +553,7 @@ class SystemEqService : Service() {
                 "System-Wide Equalizer",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Keeps Squig Native AutoEQ active across music apps"
+                description = "Keeps Squig Native AutoEQ & DSP active across music apps"
                 setShowBadge(false)
             }
             nm.createNotificationChannel(ch)
@@ -339,12 +584,13 @@ class SystemEqService : Service() {
             Intent(this, SystemEqService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        val title = if (eqEnabled && activeProfile != null) {
-            "EQ Active · ${activeProfile!!.name}"
+        val tier = VolumeTier.forPercent(volumePercent)
+        val title = if (eqEnabled && DspRackMath.hasAnyActiveEffect(activeProfile, dspConfig)) {
+            "EQ Active · ${activeProfile?.name ?: "DSP Rack"}"
         } else {
             "Squig Native EQ · Bypassed"
         }
-        val subtitle = "${connectedOutput.transport} · ${connectedOutput.label}"
+        val subtitle = "${connectedOutput.label} · $activeMode · ${tier.shortLabel} ($volumePercent%)"
 
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, CHANNEL_ID)

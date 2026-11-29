@@ -6,6 +6,9 @@ import android.content.Context
 import androidx.compose.runtime.collectAsState
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyRow
 import android.os.Build
 import android.Manifest
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -154,6 +157,10 @@ fun EqScreen(
     var limiterEnabled by remember { mutableStateOf(DeviceProfileStore.loadLimiterEnabled(context)) }
     var autoSwitchEnabled by remember { mutableStateOf(DeviceProfileStore.loadAutoSwitchEnabled(context)) }
     var savedProfiles by remember { mutableStateOf(DeviceProfileStore.loadProfiles(context)) }
+    var selectedMode by remember { mutableStateOf(DeviceProfileStore.loadActiveMode(context)) }
+    var selectedVolumeTier by remember { mutableStateOf(VolumeTier.ANY) }
+    var liveVolumePercent by remember { mutableIntStateOf(SystemEqService.probeVolumePercent(context)) }
+    var dspConfig by remember { mutableStateOf(DspRackStore.load(context)) }
 
     val notifPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -271,36 +278,39 @@ fun EqScreen(
         val res = solvedResult ?: EqGenerator.generate(m, t)
         solvedResult = res
         val out = if (systemEqStatus.running) systemEqStatus.connectedOutput else detectedOutput
-        val profileName = "${m.name.take(20)} → ${t.name.take(18)}"
+        val profileName = "${m.name.take(18)} → ${t.name.take(16)}"
+        val targetDeviceKey = if (bindToCurrentDevice) out.deviceKey else null
+        val targetDeviceLabel = if (bindToCurrentDevice) out.label else null
         val existing = savedProfiles.toMutableList()
-        if (bindToCurrentDevice) {
-            // Unbind any older profile from this exact output device
-            for (i in existing.indices) {
-                if (existing[i].boundDeviceKey == out.deviceKey) {
-                    existing[i] = existing[i].copy(boundDeviceKey = null, boundDeviceLabel = null)
-                }
-            }
+        // Replace only an existing slot with the exact same (device, mode, volumeTier)
+        existing.removeAll {
+            it.boundDeviceKey == targetDeviceKey &&
+                it.modeName.equals(selectedMode, ignoreCase = true) &&
+                it.volumeTier == selectedVolumeTier
         }
         val profile = SavedEqProfile(
             name = profileName,
             preampDb = res.preampDb,
             filters = res.filters,
-            boundDeviceKey = if (bindToCurrentDevice) out.deviceKey else null,
-            boundDeviceLabel = if (bindToCurrentDevice) out.label else null
+            boundDeviceKey = targetDeviceKey,
+            boundDeviceLabel = targetDeviceLabel,
+            modeName = selectedMode,
+            volumeTier = selectedVolumeTier
         )
-        existing.removeAll { it.name == profile.name }
         existing.add(0, profile)
         savedProfiles = existing
         DeviceProfileStore.saveProfiles(context, existing)
+        DeviceProfileStore.saveActiveMode(context, selectedMode)
         DeviceProfileStore.savePrefs(context, profile.id, limiterEnabled, autoSwitchEnabled)
         if (!systemEqStatus.running) {
             startSystemEq()
         } else {
             SystemEqService.refresh(context)
         }
+        val slotDesc = "$selectedMode · ${selectedVolumeTier.shortLabel}"
         onShowMessage(
-            if (bindToCurrentDevice) "System EQ active & bound to ${out.label}"
-            else "System EQ active across all apps"
+            if (bindToCurrentDevice) "Bound to ${out.label} ($slotDesc)"
+            else "System EQ active ($slotDesc)"
         )
     }
 
@@ -649,6 +659,9 @@ fun EqScreen(
 
             // System-Wide Equalizer (Wavelet / Poweramp mode — works on 3.5mm, USB-C, and Bluetooth)
             val liveOutput = if (systemEqStatus.running) systemEqStatus.connectedOutput else detectedOutput
+            val displayedVol = if (systemEqStatus.running) systemEqStatus.volumePercent else liveVolumePercent
+            val currentVolTier = VolumeTier.forPercent(displayedVol)
+            val sysCardCount = if (savedProfiles.isNotEmpty()) 3 else 2
             Text(
                 text = "System-Wide EQ (All Apps)",
                 style = MaterialTheme.typography.titleMedium,
@@ -657,7 +670,7 @@ fun EqScreen(
             )
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Surface(
-                    shape = groupedItemShape(0, 2),
+                    shape = groupedItemShape(0, sysCardCount),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -686,8 +699,9 @@ fun EqScreen(
                                 )
                                 Text(
                                     text = if (systemEqStatus.running) {
-                                        systemEqStatus.activeProfile?.name?.let { "Active: $it" } ?: "Service running · Apply an AutoEQ"
-                                    } else "Off · Works on 3.5 mm, USB-C & Bluetooth",
+                                        val pName = systemEqStatus.activeProfile?.name ?: "No profile"
+                                        "$pName · ${currentVolTier.shortLabel} ($displayedVol%)"
+                                    } else "Off · 3.5 mm, USB-C & Bluetooth · ${currentVolTier.shortLabel} ($displayedVol%)",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -698,10 +712,76 @@ fun EqScreen(
                                 checked = systemEqStatus.running,
                                 onCheckedChange = { on ->
                                     detectedOutput = SystemEqService.probeCurrentOutput(context)
+                                    liveVolumePercent = SystemEqService.probeVolumePercent(context)
                                     if (on) startSystemEq() else SystemEqService.stop(context)
                                 }
                             )
                         }
+
+                        // Mode switcher pills (ANC On / ANC Off / Transparency / Bass / Vocal / Default)
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "Mode",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                items(DeviceProfileStore.DEFAULT_MODES) { mode ->
+                                    val isSelected = selectedMode.equals(mode, ignoreCase = true)
+                                    Surface(
+                                        onClick = {
+                                            selectedMode = mode
+                                            SystemEqService.setMode(context, mode)
+                                        },
+                                        shape = CircleShape,
+                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh
+                                    ) {
+                                        Text(
+                                            text = mode,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Volume-level tier selector (bind different EQs for Low / Mid / High listening volume)
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "Volume level rule",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                VolumeTier.entries.forEach { tier ->
+                                    val isSelected = selectedVolumeTier == tier
+                                    Surface(
+                                        onClick = { selectedVolumeTier = tier },
+                                        shape = CircleShape,
+                                        color = if (isSelected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text(
+                                            text = tier.shortLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (isSelected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            textAlign = TextAlign.Center,
+                                            maxLines = 1,
+                                            modifier = Modifier.padding(vertical = 6.dp, horizontal = 4.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -722,13 +802,13 @@ fun EqScreen(
                             ) {
                                 Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Bind device", maxLines = 1)
+                                Text("Bind slot", maxLines = 1)
                             }
                         }
                     }
                 }
                 Surface(
-                    shape = groupedItemShape(1, 2),
+                    shape = groupedItemShape(1, sysCardCount),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -745,6 +825,8 @@ fun EqScreen(
                                 checked = limiterEnabled,
                                 onCheckedChange = {
                                     limiterEnabled = it
+                                    dspConfig = dspConfig.copy(limiterEnabled = it)
+                                    DspRackStore.save(context, dspConfig)
                                     DeviceProfileStore.savePrefs(context, systemEqStatus.activeProfile?.id, limiterEnabled, autoSwitchEnabled)
                                     SystemEqService.refresh(context)
                                 }
@@ -763,7 +845,99 @@ fun EqScreen(
                         }
                     }
                 }
+                if (savedProfiles.isNotEmpty()) {
+                    Surface(
+                        shape = groupedItemShape(2, sysCardCount),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Saved mode & volume slots (${savedProfiles.size})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            savedProfiles.take(6).forEach { prof ->
+                                val isActive = systemEqStatus.activeProfile?.id == prof.id
+                                Surface(
+                                    onClick = {
+                                        selectedMode = prof.modeName
+                                        selectedVolumeTier = prof.volumeTier
+                                        DeviceProfileStore.saveActiveMode(context, prof.modeName)
+                                        DeviceProfileStore.savePrefs(context, prof.id, limiterEnabled, autoSwitchEnabled)
+                                        if (systemEqStatus.running) SystemEqService.refresh(context) else startSystemEq()
+                                        onShowMessage("Activated ${prof.name}")
+                                    },
+                                    shape = MaterialTheme.shapes.small,
+                                    color = if (isActive) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f) else MaterialTheme.colorScheme.surfaceContainer,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = prof.name,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            val devLabel = prof.boundDeviceLabel ?: "All devices"
+                                            Text(
+                                                text = "$devLabel · ${prof.modeName} · ${prof.volumeTier.shortLabel} (${prof.volumeTier.rangeLabel})",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                val updated = savedProfiles.filterNot { it.id == prof.id }
+                                                savedProfiles = updated
+                                                DeviceProfileStore.saveProfiles(context, updated)
+                                                if (systemEqStatus.running) SystemEqService.refresh(context)
+                                            },
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.Close,
+                                                contentDescription = "Delete profile slot",
+                                                modifier = Modifier.size(16.dp),
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
+
+            DspRackSection(
+                config = dspConfig,
+                hasDumpPermission = if (systemEqStatus.running) systemEqStatus.hasDumpPermission else SystemEqService.hasDumpPermission(context),
+                onUpdate = { next ->
+                    dspConfig = next
+                    limiterEnabled = next.limiterEnabled
+                    DspRackStore.save(context, next)
+                    DeviceProfileStore.savePrefs(context, systemEqStatus.activeProfile?.id, next.limiterEnabled, autoSwitchEnabled)
+                    SystemEqService.refresh(context)
+                },
+                onCopyAdbCommand = {
+                    copyText("ADB DUMP command", "adb shell pm grant dev.squignative.app android.permission.DUMP")
+                }
+            )
 
             // Native A/B Sound Tools Lab (Music + Pink Noise + Tone Generator)
             Row(
