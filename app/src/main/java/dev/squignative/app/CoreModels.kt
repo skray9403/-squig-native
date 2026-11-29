@@ -72,6 +72,14 @@ data class PeqFilter(
     val q: Double = 1.41
 )
 
+data class EqConstraints(
+    val maxFilters: Int = 10,
+    val minFreqHz: Double = 20.0,
+    val maxFreqHz: Double = 20000.0,
+    val maxGainDb: Double = 12.0,
+    val qScale: Double = 1.0
+)
+
 data class PeqResult(
     val preampDb: Double,
     val filters: List<PeqFilter>,
@@ -255,7 +263,7 @@ object EqGenerator {
         }
     }
 
-    fun generate(measurement: ResponseCurve, target: ResponseCurve): PeqResult {
+    fun generate(measurement: ResponseCurve, target: ResponseCurve, constraints: EqConstraints = EqConstraints()): PeqResult {
         val measured = CurveMath.normalizeAt(measurement.activePoints)
         val wanted = CurveMath.normalizeAt(target.activePoints)
 
@@ -267,7 +275,7 @@ object EqGenerator {
         }
 
         val gains = DoubleArray(centers.size) { 0.0 }
-        val qs = defaultQs.toDoubleArray()
+        val qs = DoubleArray(defaultQs.size) { (defaultQs[it] * constraints.qScale).coerceIn(0.4, 8.0) }
 
         repeat(4) {
             for (b in centers.indices) {
@@ -289,7 +297,7 @@ object EqGenerator {
                     }
                 }
                 val proposed = if (weightSum > 0.0) residualAtCenter / weightSum else 0.0
-                gains[b] = proposed.coerceIn(-12.0, 12.0)
+                gains[b] = if (fc in constraints.minFreqHz..constraints.maxFreqHz) proposed.coerceIn(-constraints.maxGainDb, constraints.maxGainDb) else 0.0
             }
         }
 
@@ -297,7 +305,7 @@ object EqGenerator {
             val g = gains[b]
             if (abs(g) < 0.45) null
             else PeqFilter(index = b + 1, frequencyHz = centers[b], gainDb = g, q = qs[b])
-        }.mapIndexed { idx, filter -> filter.copy(index = idx + 1) }
+        }.sortedByDescending { abs(it.gainDb) }.take(constraints.maxFilters.coerceIn(1, 10)).sortedBy { it.frequencyHz }.mapIndexed { idx, filter -> filter.copy(index = idx + 1) }
 
         var maxPositiveBoost = 0.0
         for (i in 0 until 480) {

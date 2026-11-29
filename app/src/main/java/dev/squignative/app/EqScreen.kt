@@ -48,6 +48,17 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import kotlinx.coroutines.delay
+import androidx.compose.ui.draw.rotate
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.material3.Switch
+import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
@@ -116,14 +127,48 @@ fun EqScreen(
         onDispose { audioEngine.release() }
     }
 
-    var abUseEq by remember { mutableStateOf(true) }
+    var abUseEq by remember { mutableStateOf(false) }
     var activeSound by remember { mutableStateOf(SoundMode.NONE) }
     var loadedMusicName by remember { mutableStateOf<String?>(null) }
-    var toneSlider by remember { mutableFloatStateOf(0.566f) } // ~1000 Hz on log 20..20k
+    var loudnessNorm by remember { mutableStateOf(true) }
+    var masterVolume by remember { mutableFloatStateOf(0.85f) }
+    var musicPosMs by remember { mutableIntStateOf(0) }
+    var musicDurMs by remember { mutableIntStateOf(0) }
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubFraction by remember { mutableFloatStateOf(0f) }
+    var swapSpins by remember { mutableIntStateOf(0) }
+    val swapRotation by animateFloatAsState(
+        targetValue = swapSpins * 180f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
+        label = "swap_rotate"
+    )
+
+    // Collapsible Advanced AutoEQ constraints menu (hidden by default)
+    var showAdvancedConstraints by remember { mutableStateOf(false) }
+    var maxFilters by remember { mutableFloatStateOf(10f) }
+    var maxFreqHz by remember { mutableFloatStateOf(20000f) }
+    var maxGainDb by remember { mutableFloatStateOf(12f) }
+    var qScale by remember { mutableFloatStateOf(1.0f) }
+
+    var toneSlider by remember { mutableFloatStateOf(0.566f) }
     val toneHz = remember(toneSlider) { 20.0 * exp(toneSlider.toDouble() * ln(20000.0 / 20.0)) }
 
     LaunchedEffect(toneHz) { audioEngine.setToneFrequency(toneHz) }
     LaunchedEffect(abUseEq) { audioEngine.setEqEnabled(abUseEq) }
+    LaunchedEffect(loudnessNorm) { audioEngine.setLoudnessNormalize(loudnessNorm) }
+    LaunchedEffect(masterVolume) { audioEngine.setMasterVolume(masterVolume) }
+    LaunchedEffect(activeSound, loadedMusicName) {
+        while (loadedMusicName != null) {
+            if (!isScrubbing) {
+                val dur = audioEngine.durationMs()
+                val pos = audioEngine.currentPositionMs()
+                musicDurMs = dur
+                musicPosMs = pos
+                scrubFraction = if (dur > 0) (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f) else 0f
+            }
+            delay(250)
+        }
+    }
 
     val musicPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -168,6 +213,7 @@ fun EqScreen(
     LaunchedEffect(currentPairKey) {
         if (currentPairKey != solvedPairKey) {
             solvedResult = null
+            abUseEq = false
             audioEngine.setPeq(null)
         }
     }
@@ -175,9 +221,16 @@ fun EqScreen(
     fun runAutoEq() {
         val m = sourceCurve ?: return
         val t = targetCurve ?: return
-        val res = EqGenerator.generate(m, t)
+        val constraints = EqConstraints(
+            maxFilters = maxFilters.toInt().coerceIn(1, 10),
+            maxFreqHz = maxFreqHz.toDouble(),
+            maxGainDb = maxGainDb.toDouble(),
+            qScale = qScale.toDouble()
+        )
+        val res = EqGenerator.generate(m, t, constraints)
         solvedResult = res
         solvedPairKey = "${m.id}:${m.channelMode.name}|${t.id}:${t.channelMode.name}"
+        abUseEq = true
         audioEngine.setPeq(res)
         onShowMessage("AutoEQ solved (${res.filters.size} bands).")
     }
@@ -215,8 +268,10 @@ fun EqScreen(
         onShowMessage("Copied $label to clipboard.")
     }
 
+    var lastHandledCopy by remember { mutableIntStateOf(externalCopyTrigger) }
     LaunchedEffect(externalCopyTrigger) {
-        if (externalCopyTrigger > 0) {
+        if (externalCopyTrigger > lastHandledCopy) {
+            lastHandledCopy = externalCopyTrigger
             val active = solvedResult ?: run {
                 if (sourceCurve != null && targetCurve != null) {
                     val res = EqGenerator.generate(sourceCurve, targetCurve)
@@ -316,6 +371,7 @@ fun EqScreen(
 
             FilledTonalIconButton(
                 onClick = {
+                    swapSpins += 1
                     val oldM = sourceCurve?.id
                     val oldT = targetCurve?.id
                     onSelectMeasurementId(oldT)
@@ -328,7 +384,7 @@ fun EqScreen(
                     contentColor = MaterialTheme.colorScheme.primary
                 )
             ) {
-                Icon(Icons.Rounded.SwapVert, contentDescription = "Swap device and target")
+                Icon(Icons.Rounded.SwapVert, contentDescription = "Swap device and target", modifier = Modifier.rotate(swapRotation))
             }
         }
 
@@ -434,6 +490,64 @@ fun EqScreen(
                 }
             }
 
+            // Collapsible hidden menu for Advanced AutoEQ Constraints
+            Surface(
+                onClick = { showAdvancedConstraints = !showAdvancedConstraints },
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                            Text("AutoEQ constraints", style = MaterialTheme.typography.titleSmall)
+                        }
+                        Icon(
+                            if (showAdvancedConstraints) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = "Toggle AutoEQ constraints"
+                        )
+                    }
+                    AnimatedVisibility(visible = showAdvancedConstraints) {
+                        Column(
+                            modifier = Modifier.padding(top = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Max filters", style = MaterialTheme.typography.bodySmall)
+                                Text("${maxFilters.toInt()}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                            }
+                            Slider(value = maxFilters, onValueChange = { maxFilters = it }, valueRange = 3f..10f, steps = 6)
+
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Max frequency", style = MaterialTheme.typography.bodySmall)
+                                Text("${maxFreqHz.toInt()} Hz", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                            }
+                            Slider(value = maxFreqHz, onValueChange = { maxFreqHz = it }, valueRange = 4000f..20000f)
+
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Max gain", style = MaterialTheme.typography.bodySmall)
+                                Text("±${String.format(Locale.US, "%.1f", maxGainDb)} dB", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                            }
+                            Slider(value = maxGainDb, onValueChange = { maxGainDb = it }, valueRange = 3f..12f)
+
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Q tightness", style = MaterialTheme.typography.bodySmall)
+                                Text("${String.format(Locale.US, "%.2f", qScale)}×", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                            }
+                            Slider(value = qScale, onValueChange = { qScale = it }, valueRange = 0.5f..2.0f)
+                        }
+                    }
+                }
+            }
+
             // Hero Before / After EQ Overlay Chart (extraLarge 28dp shape)
             ResponseChart(
                 curves = listOf(sourceCurve, targetCurve.copy(kind = CurveKind.TARGET)),
@@ -474,59 +588,142 @@ fun EqScreen(
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                // Row 1: Local Music A/B
+                // Row 0: Volume Normalization + Manual Volume Slider
                 Surface(
-                    shape = groupedItemShape(0, 3),
+                    shape = groupedItemShape(0, 4),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Volume normalization", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    "Match A and B loudness automatically",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(checked = loudnessNorm, onCheckedChange = { loudnessNorm = it })
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Rounded.VolumeUp, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Slider(
+                                value = masterVolume,
+                                onValueChange = { masterVolume = it },
+                                valueRange = 0f..1f,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                "${(masterVolume * 100).toInt()}%",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+
+                // Row 1: Local Music A/B + Scrub bar with timestamps
+                Surface(
+                    shape = groupedItemShape(1, 4),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(Icons.Rounded.AudioFile, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = loadedMusicName ?: "Test with local music",
-                                style = MaterialTheme.typography.titleSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = if (activeSound == SoundMode.MUSIC) {
-                                    if (abUseEq) "Playing · B (EQ active)" else "Playing · A (Original)"
-                                } else "Pick MP3/FLAC/WAV to compare A vs B",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        if (loadedMusicName != null) {
-                            FilledTonalIconButton(
-                                onClick = {
-                                    val playing = audioEngine.toggleMusicPlay()
-                                    activeSound = if (playing) SoundMode.MUSIC else SoundMode.NONE
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.AudioFile, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = loadedMusicName ?: "Test with local music",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (activeSound == SoundMode.MUSIC) {
+                                        if (abUseEq) "Playing · B (EQ active)" else "Playing · A (Original)"
+                                    } else "Pick MP3/FLAC/WAV to compare A vs B",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (loadedMusicName != null) {
+                                FilledTonalIconButton(
+                                    onClick = {
+                                        val playing = audioEngine.toggleMusicPlay()
+                                        activeSound = if (playing) SoundMode.MUSIC else SoundMode.NONE
+                                    }
+                                ) {
+                                    Icon(
+                                        if (activeSound == SoundMode.MUSIC) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                        contentDescription = "Play or pause music"
+                                    )
                                 }
-                            ) {
-                                Icon(
-                                    if (activeSound == SoundMode.MUSIC) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                    contentDescription = "Play or pause music"
+                            }
+                            FilledTonalButton(
+                                onClick = { musicPicker.launch(arrayOf("audio/*")) },
+                                shape = CircleShape,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                            ) { Text(if (loadedMusicName == null) "+ Music" else "Change") }
+                        }
+                        if (loadedMusicName != null && musicDurMs > 0) {
+                            fun fmtMs(ms: Int): String {
+                                val sec = (ms / 1000).coerceAtLeast(0)
+                                return String.format(Locale.US, "%d:%02d", sec / 60, sec % 60)
+                            }
+                            Slider(
+                                value = scrubFraction,
+                                onValueChange = {
+                                    isScrubbing = true
+                                    scrubFraction = it
+                                },
+                                onValueChangeFinished = {
+                                    audioEngine.seekTo((scrubFraction * musicDurMs).toInt())
+                                    isScrubbing = false
+                                },
+                                valueRange = 0f..1f
+                            )
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(
+                                    fmtMs(if (isScrubbing) (scrubFraction * musicDurMs).toInt() else musicPosMs),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    fmtMs(musicDurMs),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
-                        FilledTonalButton(
-                            onClick = { musicPicker.launch(arrayOf("audio/*")) },
-                            shape = CircleShape,
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
-                        ) { Text(if (loadedMusicName == null) "+ Music" else "Change") }
                     }
                 }
 
                 // Row 2: Pink Noise A/B
                 Surface(
-                    shape = groupedItemShape(1, 3),
+                    shape = groupedItemShape(2, 4),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -569,7 +766,7 @@ fun EqScreen(
 
                 // Row 3: Sine Tone Generator (20 Hz - 20 kHz)
                 Surface(
-                    shape = groupedItemShape(2, 3),
+                    shape = groupedItemShape(3, 4),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     modifier = Modifier.fillMaxWidth()
                 ) {

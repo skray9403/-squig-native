@@ -40,6 +40,19 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.async
+import kotlinx.coroutines.Dispatchers
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material3.TextField
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -86,12 +99,14 @@ private fun nearestSmoothingPreset(amount: Float): SmoothingPreset =
 @Composable
 fun GraphScreen(
     curves: List<ResponseCurve>,
+    enabledSourceIds: List<String> = SquigCatalogSources.defaultBrowsableIds,
     smoothing: Float,
     onSmoothingChange: (Float) -> Unit,
     normalized: Boolean,
     onNormalizedChange: (Boolean) -> Unit,
     onCurveChange: (ResponseCurve) -> Unit,
     onDelete: (ResponseCurve) -> Unit,
+    onQuickAddCurve: (ResponseCurve) -> Unit = {},
     onAddCurve: () -> Unit,
     bottomPadding: Dp = 96.dp,
     onFabCollapseChange: (Boolean) -> Unit = {}
@@ -197,7 +212,159 @@ fun GraphScreen(
             }
         }
 
-        // Active curves section header
+        // Inline Search bar (local downloaded curves + Online toggle right from Graph)
+        val context = LocalContext.current
+        val scope = rememberCoroutineScope()
+        var graphSearch by remember { mutableStateOf("") }
+        var searchOnline by remember { mutableStateOf(false) }
+        var onlineLoading by remember { mutableStateOf(false) }
+        var onlineResults by remember { mutableStateOf<List<Pair<SquigCatalogSource, SquigCatalogEntry>>>(emptyList()) }
+        var quickAddingKey by remember { mutableStateOf<String?>(null) }
+
+        LaunchedEffect(searchOnline, graphSearch, enabledSourceIds) {
+            if (!searchOnline || graphSearch.trim().length < 2) {
+                onlineResults = emptyList()
+                return@LaunchedEffect
+            }
+            val tokens = graphSearch.lowercase().replace(Regex("[^a-z0-9]+"), " ").trim().split(" ").filter { it.isNotBlank() }
+            if (tokens.isEmpty()) return@LaunchedEffect
+            onlineLoading = true
+            val sources = enabledSourceIds.mapNotNull { SquigCatalogSources.byId(it) }.filter { it.canBrowse }
+            onlineResults = withContext(Dispatchers.IO) {
+                coroutineScope {
+                    sources.mapIndexed { prio, src ->
+                        async {
+                            val list = SquigCatalogRepository.loadCachedCatalogue(context, src).ifEmpty {
+                                runCatching { SquigCatalogRepository.refreshCatalogue(context, src) }.getOrDefault(emptyList())
+                            }
+                            list.asSequence()
+                                .filter { e ->
+                                    val hay = "${e.brand} ${e.model}".lowercase().replace(Regex("[^a-z0-9]+"), " ")
+                                    tokens.all { hay.contains(it) }
+                                }
+                                .take(8)
+                                .map { prio to (src to it) }
+                                .toList()
+                        }
+                    }.awaitAll().flatten().sortedBy { it.first }.map { it.second }.take(20)
+                }
+            }
+            onlineLoading = false
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TextField(
+                value = graphSearch,
+                onValueChange = { graphSearch = it },
+                modifier = Modifier.weight(1f),
+                singleLine = true,
+                shape = CircleShape,
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                trailingIcon = if (graphSearch.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { graphSearch = "" }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Clear search")
+                        }
+                    }
+                } else null,
+                placeholder = { Text(if (searchOnline) "Search online…" else "Search curves") },
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent
+                )
+            )
+            FilterChip(
+                selected = searchOnline,
+                onClick = { searchOnline = !searchOnline },
+                shape = CircleShape,
+                border = null,
+                leadingIcon = { Icon(Icons.Rounded.Public, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                label = { Text("Online") },
+                colors = FilterChipDefaults.filterChipColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+            )
+        }
+
+        if (searchOnline && onlineLoading) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
+
+        if (searchOnline && onlineResults.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                onlineResults.forEachIndexed { idx, (src, entry) ->
+                    val key = "${src.id}|${entry.fileName}"
+                    Surface(
+                        shape = groupedItemShape(idx, onlineResults.size),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "${entry.brand} ${entry.model}".trim(),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    src.name,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            FilledTonalButton(
+                                enabled = quickAddingKey == null,
+                                shape = CircleShape,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                                onClick = {
+                                    quickAddingKey = key
+                                    scope.launch {
+                                        runCatching {
+                                            val loaded = withContext(Dispatchers.IO) {
+                                                SquigCatalogRepository.loadMeasurement(context, src, entry)
+                                            }
+                                            loaded.forEach(onQuickAddCurve)
+                                        }
+                                        quickAddingKey = null
+                                    }
+                                }
+                            ) { Text(if (quickAddingKey == key) "…" else "+ Add") }
+                        }
+                    }
+                }
+            }
+        }
+
+        val displayedCurves = remember(curves, graphSearch, searchOnline) {
+            if (searchOnline || graphSearch.isBlank()) curves
+            else {
+                val tokens = graphSearch.lowercase().trim().split(Regex("\s+")).filter { it.isNotBlank() }
+                curves.filter { c ->
+                    val hay = "${c.name} ${c.source}".lowercase()
+                    tokens.all { hay.contains(it) }
+                }
+            }
+        }
+
+        // Active curves header + Master Select all / Deselect all button
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -205,21 +372,22 @@ fun GraphScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val selectedCount = curves.count { it.visible }
             Text(
-                text = "Active curves (${curves.size})",
+                text = "Curves ($selectedCount/${curves.size})",
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface
             )
-            if (curves.isNotEmpty()) {
-                val allVisible = curves.all { it.visible }
+            if (displayedCurves.isNotEmpty()) {
+                val allSelected = displayedCurves.all { it.visible }
                 TextButton(
                     onClick = {
-                        val next = !allVisible
-                        curves.forEach { onCurveChange(it.copy(visible = next)) }
+                        val next = !allSelected
+                        displayedCurves.forEach { onCurveChange(it.copy(visible = next)) }
                     },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                 ) {
-                    Text(if (allVisible) "Hide all" else "Show all")
+                    Text(if (allSelected) "Deselect all" else "Select all")
                 }
             }
         }
@@ -254,12 +422,12 @@ fun GraphScreen(
             }
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                curves.forEachIndexed { index, curve ->
+                displayedCurves.forEachIndexed { index, curve ->
                     val accent = curveColorMap[curve.id] ?: curvePalette.colorFor(curve)
                     CurveListRow(
                         curve = curve,
                         accentColor = accent,
-                        shape = groupedItemShape(index, curves.size),
+                        shape = groupedItemShape(index, displayedCurves.size),
                         onCurveChange = onCurveChange,
                         onDelete = { onDelete(curve) }
                     )

@@ -3,7 +3,7 @@ package dev.squignative.app
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -41,6 +41,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
@@ -75,8 +76,10 @@ data class MorphNavDestination(
 )
 
 /**
- * Pixel Android 16 Widgets-style Floating Navigation Dock with a SINGLE gliding pill indicator
- * that smoothly springs horizontally between destinations (zero blinking/clunky fade-swap).
+ * Pixel Widgets / Google Photos 1:1 Floating Navigation Dock:
+ * - Single shared gliding pill indicator behind the tabs (silky spring glide)
+ * - Preserves the subtle outer capsule spring bounce on tab switch
+ * - Feathered vertical fade above the dock removes any sharp cutout
  */
 @Composable
 fun FloatingMorphingNavigationDock(
@@ -94,24 +97,33 @@ fun FloatingMorphingNavigationDock(
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
 
-    val dockScale by animateFloatAsState(
+    val scrollScale by animateFloatAsState(
         targetValue = if (isFabCollapsed) 0.96f else 1f,
         animationSpec = motion.spatial,
         label = "dock_scroll_scale"
     )
+    // Subtle outer capsule bounce when switching tabs
+    val bounceScale = remember { Animatable(1f) }
+    LaunchedEffect(selectedIndex) {
+        bounceScale.snapTo(0.975f)
+        bounceScale.animateTo(
+            targetValue = 1f,
+            animationSpec = spring(dampingRatio = 0.55f, stiffness = 520f)
+        )
+    }
+
     val bg = MaterialTheme.colorScheme.background
 
-    // Measured (leftPx, widthPx) of each tab inside the inner Row for silky gliding indicator
     val tabBounds = remember { mutableStateMapOf<Int, Pair<Float, Float>>() }
     val targetBounds = tabBounds[selectedIndex]
     val indicatorX by animateFloatAsState(
         targetValue = targetBounds?.first ?: 0f,
-        animationSpec = spring(dampingRatio = 0.82f, stiffness = 540f),
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 460f),
         label = "sliding_pill_x"
     )
     val indicatorW by animateFloatAsState(
         targetValue = targetBounds?.second ?: 0f,
-        animationSpec = spring(dampingRatio = 0.82f, stiffness = 540f),
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 460f),
         label = "sliding_pill_w"
     )
 
@@ -137,8 +149,8 @@ fun FloatingMorphingNavigationDock(
                 .navigationBarsPadding()
                 .padding(horizontal = AppSpacing.lg, vertical = 10.dp)
                 .graphicsLayer {
-                    scaleX = dockScale
-                    scaleY = dockScale
+                    scaleX = scrollScale
+                    scaleY = scrollScale
                 },
             horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically
@@ -152,12 +164,15 @@ fun FloatingMorphingNavigationDock(
                 modifier = Modifier
                     .weight(1f, fill = false)
                     .height(60.dp)
+                    .graphicsLayer {
+                        scaleX = bounceScale.value
+                        scaleY = bounceScale.value
+                    }
             ) {
                 Box(
                     modifier = Modifier.padding(horizontal = 5.dp, vertical = 5.dp),
                     contentAlignment = Alignment.CenterStart
                 ) {
-                    // Single shared gliding indicator pill behind the tabs (Pixel Widgets style)
                     if (indicatorW > 1f) {
                         Box(
                             modifier = Modifier
@@ -185,13 +200,9 @@ fun FloatingMorphingNavigationDock(
                                         onSelectIndex(index)
                                     }
                                 },
-                                modifier = Modifier
-                                    .onGloballyPositioned { coords ->
-                                        tabBounds[index] = coords.positionInParent().x to coords.size.width.toFloat()
-                                    }
-                                    .animateContentSize(
-                                        spring(dampingRatio = 0.82f, stiffness = 540f)
-                                    )
+                                modifier = Modifier.onGloballyPositioned { coords ->
+                                    tabBounds[index] = coords.positionInParent().x to coords.size.width.toFloat()
+                                }
                             )
                         }
                     }
@@ -239,14 +250,14 @@ private fun ExpressiveDockTabItem(
 ) {
     val fg by animateColorAsState(
         targetValue = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-        animationSpec = spring(dampingRatio = 0.86f, stiffness = 700f),
+        animationSpec = spring(dampingRatio = 0.85f, stiffness = 700f),
         label = "tab_fg"
     )
 
     Box(
         modifier = modifier
             .height(50.dp)
-            .widthIn(min = 66.dp)
+            .widthIn(min = 72.dp)
             .clip(CircleShape)
             .selectable(
                 selected = selected,
@@ -262,15 +273,15 @@ private fun ExpressiveDockTabItem(
         ) {
             AnimatedVisibility(
                 visible = selected,
-                enter = expandHorizontally(spring<IntSize>(dampingRatio = 0.82f, stiffness = 540f)) + fadeIn(tween(110)),
-                exit = shrinkHorizontally(spring<IntSize>(dampingRatio = 0.85f, stiffness = 620f)) + fadeOut(tween(80))
+                enter = expandHorizontally(spring<IntSize>(dampingRatio = 0.80f, stiffness = 500f)) + fadeIn(tween(100)),
+                exit = shrinkHorizontally(spring<IntSize>(dampingRatio = 0.85f, stiffness = 560f)) + fadeOut(tween(70))
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
                         imageVector = destination.icon,
                         contentDescription = null,
                         tint = fg,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(19.dp)
                     )
                     Spacer(Modifier.width(6.dp))
                 }
@@ -290,12 +301,8 @@ private fun ExpressiveDockTabItem(
 }
 
 /**
- * Material 3 Expressive borderless pill toggle group modeled after the Android 16 Photo Picker
- * ("Photos | Collections") and M3E Connected Button Group ("Android | Web"):
- * - Zero 1dp outline strokes or vertical dividers
- * - Clean gap between segments
- * - Selected segment fills with primary/onPrimary and morphs corner radius smoothly
- * - Unselected segment sits on a soft tonal surfaceContainerHigh surface
+ * Material 3 Expressive borderless pill toggle group (Android Photo Picker style).
+ * Handles disabled states cleanly without dark-on-dark contrast glitches.
  */
 @Composable
 fun ExpressiveToggleGroup(
@@ -313,10 +320,11 @@ fun ExpressiveToggleGroup(
         verticalAlignment = Alignment.CenterVertically
     ) {
         options.forEachIndexed { index, label ->
-            val selected = index == selectedIndex
             val enabled = enabledIndices == null || index in enabledIndices
+            val selected = (index == selectedIndex) && enabled
             val containerColor by animateColorAsState(
                 targetValue = when {
+                    !enabled -> MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f)
                     selected -> MaterialTheme.colorScheme.primary
                     else -> MaterialTheme.colorScheme.surfaceContainerHigh
                 },

@@ -22,9 +22,10 @@ import kotlin.random.Random
 
 /**
  * Native Android A/B Audio Testing Engine:
- * - Local Music playback (MediaPlayer + DynamicsProcessing EQ on API 28+ for real-time A/B switching)
- * - Real-time Pink Noise generator (Paul Kellet filter + live biquad EQ when B is active)
- * - Real-time Sine Tone generator (20 Hz - 20 kHz sweep for ear resonance checks)
+ * - Local Music playback (MediaPlayer + DynamicsProcessing EQ, scrub/seek, timestamps)
+ * - Auto Volume Normalization (matches A Raw and B EQ loudness via preamp compensation)
+ * - Manual Volume control (0..100%)
+ * - Real-time Pink Noise & 20 Hz - 20 kHz Sine Tone generators with live biquad A/B EQ
  */
 class AudioAbEngine(private val context: Context) {
     private var mediaPlayer: MediaPlayer? = null
@@ -34,6 +35,12 @@ class AudioAbEngine(private val context: Context) {
 
     @Volatile
     private var eqEnabled: Boolean = false
+
+    @Volatile
+    private var loudnessNormalize: Boolean = true
+
+    @Volatile
+    private var masterVolume: Float = 0.85f
 
     @Volatile
     private var activePeq: PeqResult? = null
@@ -51,8 +58,30 @@ class AudioAbEngine(private val context: Context) {
         applyDynamicsEq()
     }
 
+    fun setLoudnessNormalize(enabled: Boolean) {
+        loudnessNormalize = enabled
+        applyDynamicsEq()
+    }
+
+    fun setMasterVolume(volume: Float) {
+        masterVolume = volume.coerceIn(0f, 1f)
+        applyMediaPlayerVolume()
+    }
+
     fun setToneFrequency(freqHz: Double) {
         toneFreqHz = freqHz.coerceIn(20.0, 20000.0)
+    }
+
+    fun currentPositionMs(): Int = runCatching { mediaPlayer?.currentPosition ?: 0 }.getOrDefault(0)
+    fun durationMs(): Int = runCatching { mediaPlayer?.duration ?: 0 }.getOrDefault(0)
+    fun isMusicPlaying(): Boolean = runCatching { mediaPlayer?.isPlaying == true }.getOrDefault(false)
+
+    fun seekTo(positionMs: Int) {
+        runCatching {
+            val mp = mediaPlayer ?: return
+            val dur = mp.duration.coerceAtLeast(0)
+            mp.seekTo(positionMs.coerceIn(0, dur))
+        }
     }
 
     fun loadMusic(uri: Uri, onPrepared: () -> Unit, onError: (String) -> Unit) {
@@ -71,6 +100,7 @@ class AudioAbEngine(private val context: Context) {
                 setOnPreparedListener {
                     attachDynamicsProcessing(it.audioSessionId)
                     applyDynamicsEq()
+                    applyMediaPlayerVolume()
                     onPrepared()
                 }
                 setOnErrorListener { _, what, extra ->
@@ -93,6 +123,7 @@ class AudioAbEngine(private val context: Context) {
             false
         } else {
             applyDynamicsEq()
+            applyMediaPlayerVolume()
             mp.start()
             true
         }
@@ -100,6 +131,18 @@ class AudioAbEngine(private val context: Context) {
 
     fun stopMusic() {
         mediaPlayer?.let { if (it.isPlaying) it.pause() }
+    }
+
+    private fun applyMediaPlayerVolume() {
+        val mp = mediaPlayer ?: return
+        // When loudnessNormalize is on and A (bypass) is active, attenuate A by preampDb
+        // so switching A <-> B has matched perceived volume without clipping
+        val peq = activePeq
+        val aCompLin = if (loudnessNormalize && !eqEnabled && peq != null && peq.preampDb < 0.0) {
+            10.0.pow(peq.preampDb / 20.0).toFloat()
+        } else 1f
+        val gain = (masterVolume * aCompLin).coerceIn(0f, 1f)
+        runCatching { mp.setVolume(gain, gain) }
     }
 
     fun startPinkNoise(scope: CoroutineScope) {
@@ -135,7 +178,6 @@ class AudioAbEngine(private val context: Context) {
 
             val buffer = ShortArray(1024)
             val rng = Random(System.nanoTime())
-            // Paul Kellet pink noise state
             var b0 = 0.0; var b1 = 0.0; var b2 = 0.0
             var b3 = 0.0; var b4 = 0.0; var b5 = 0.0; var b6 = 0.0
             var cachedFilters: List<BiquadState> = emptyList()
@@ -147,10 +189,14 @@ class AudioAbEngine(private val context: Context) {
                     val peq = activePeq
                     if (peq !== cachedPeqRef) {
                         cachedPeqRef = peq
-                        cachedFilters = peq?.filters?.map { BiquadState.peaking(it.frequencyHz, it.gainDb, it.q, sampleRate.toDouble()) }.orEmpty()
+                        cachedFilters = peq?.filters?.map {
+                            BiquadState.peaking(it.frequencyHz, it.gainDb, it.q, sampleRate.toDouble())
+                        }.orEmpty()
                         cachedPreampLin = if (peq != null) 10.0.pow(peq.preampDb / 20.0) else 1.0
                     }
                     val useEq = eqEnabled && cachedFilters.isNotEmpty()
+                    val vol = masterVolume.toDouble()
+                    val normLin = if (loudnessNormalize) cachedPreampLin else if (useEq) cachedPreampLin else 1.0
                     for (i in buffer.indices) {
                         val white = rng.nextDouble() * 2.0 - 1.0
                         b0 = 0.99886 * b0 + white * 0.0555179
@@ -159,10 +205,9 @@ class AudioAbEngine(private val context: Context) {
                         b3 = 0.86650 * b3 + white * 0.3104856
                         b4 = 0.55000 * b4 + white * 0.5329522
                         b5 = -0.7616 * b5 - white * 0.0168980
-                        var sample = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.045
+                        var sample = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.055 * vol * normLin
                         b6 = white * 0.115926
                         if (useEq) {
-                            sample *= cachedPreampLin
                             for (flt in cachedFilters) {
                                 sample = flt.process(sample)
                             }
@@ -215,13 +260,17 @@ class AudioAbEngine(private val context: Context) {
             try {
                 while (isActive) {
                     val f = toneFreqHz
-                    val eqGainLin = if (eqEnabled && activePeq != null) {
-                        val db = activePeq!!.preampDb + EqGenerator.combinedResponseDb(f, activePeq!!.filters)
-                        10.0.pow(db / 20.0)
+                    val peq = activePeq
+                    val preampLin = if (peq != null) 10.0.pow(peq.preampDb / 20.0) else 1.0
+                    val eqGainLin = if (eqEnabled && peq != null) {
+                        10.0.pow((peq.preampDb + EqGenerator.combinedResponseDb(f, peq.filters)) / 20.0)
+                    } else if (loudnessNormalize) {
+                        preampLin
                     } else 1.0
+                    val amp = 0.22 * masterVolume.toDouble() * eqGainLin
                     val step = 2.0 * PI * f / sampleRate
                     for (i in buffer.indices) {
-                        val s = sin(phase) * 0.18 * eqGainLin
+                        val s = sin(phase) * amp
                         phase += step
                         if (phase > 2.0 * PI) phase -= 2.0 * PI
                         buffer[i] = (s.coerceIn(-0.95, 0.95) * Short.MAX_VALUE).toInt().toShort()
@@ -260,6 +309,7 @@ class AudioAbEngine(private val context: Context) {
     }
 
     private fun applyDynamicsEq() {
+        applyMediaPlayerVolume()
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
         val dp = dynamicsProcessing ?: return
         val peq = activePeq
