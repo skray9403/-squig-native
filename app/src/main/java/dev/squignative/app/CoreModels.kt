@@ -17,6 +17,12 @@ enum class CurveKind {
     TARGET
 }
 
+enum class FilterType(val code: String) {
+    PK("PK"),
+    LSC("LSC"),
+    HSC("HSC")
+}
+
 data class ResponsePoint(
     val frequencyHz: Double,
     val db: Double
@@ -69,7 +75,8 @@ data class PeqFilter(
     val index: Int,
     val frequencyHz: Double,
     val gainDb: Double,
-    val q: Double = 1.41
+    val q: Double = 1.41,
+    val type: FilterType = FilterType.PK
 )
 
 data class EqConstraints(
@@ -77,7 +84,9 @@ data class EqConstraints(
     val minFreqHz: Double = 20.0,
     val maxFreqHz: Double = 20000.0,
     val maxGainDb: Double = 12.0,
-    val qScale: Double = 1.0
+    val qScale: Double = 1.0,
+    val allowLowShelf: Boolean = true,
+    val allowHighShelf: Boolean = true
 )
 
 data class PeqResult(
@@ -211,8 +220,26 @@ object TargetDesigner {
 
 object EqGenerator {
     private const val SAMPLE_RATE = 48000.0
-    private val centers = listOf(31.5, 63.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 12000.0)
-    private val defaultQs = listOf(1.1, 1.2, 1.3, 1.4, 1.4, 1.4, 1.6, 1.8, 2.0, 1.6)
+    private val LN2 = ln(2.0)
+
+    private fun evalBiquadDb(
+        freqHz: Double,
+        b0: Double, b1: Double, b2: Double,
+        a0: Double, a1: Double, a2: Double,
+        sampleRate: Double = SAMPLE_RATE
+    ): Double {
+        val w = 2.0 * PI * freqHz / sampleRate
+        val cosW = cos(w)
+        val cos2W = cos(2.0 * w)
+        val sinW = sin(w)
+        val sin2W = sin(2.0 * w)
+        val numRe = b0 + b1 * cosW + b2 * cos2W
+        val numIm = -(b1 * sinW + b2 * sin2W)
+        val denRe = a0 + a1 * cosW + a2 * cos2W
+        val denIm = -(a1 * sinW + a2 * sin2W)
+        val magSq = (numRe * numRe + numIm * numIm) / (denRe * denRe + denIm * denIm).coerceAtLeast(1e-24)
+        return 10.0 * log10(magSq.coerceAtLeast(1e-24))
+    }
 
     fun peakingMagnitudeDb(
         freqHz: Double,
@@ -226,33 +253,75 @@ object EqGenerator {
         val w0 = 2.0 * PI * centerHz / sampleRate
         val alpha = sin(w0) / (2.0 * q)
         val cosW0 = cos(w0)
-
-        val b0 = 1.0 + alpha * a
-        val b1 = -2.0 * cosW0
-        val b2 = 1.0 - alpha * a
-        val a0 = 1.0 + alpha / a
-        val a1 = -2.0 * cosW0
-        val a2 = 1.0 - alpha / a
-
-        val w = 2.0 * PI * freqHz / sampleRate
-        val cosW = cos(w)
-        val cos2W = cos(2.0 * w)
-        val sinW = sin(w)
-        val sin2W = sin(2.0 * w)
-
-        val numRe = b0 + b1 * cosW + b2 * cos2W
-        val numIm = -(b1 * sinW + b2 * sin2W)
-        val denRe = a0 + a1 * cosW + a2 * cos2W
-        val denIm = -(a1 * sinW + a2 * sin2W)
-
-        val magSq = (numRe * numRe + numIm * numIm) / (denRe * denRe + denIm * denIm).coerceAtLeast(1e-24)
-        return 10.0 * log10(magSq.coerceAtLeast(1e-24))
+        return evalBiquadDb(
+            freqHz,
+            1.0 + alpha * a, -2.0 * cosW0, 1.0 - alpha * a,
+            1.0 + alpha / a, -2.0 * cosW0, 1.0 - alpha / a,
+            sampleRate
+        )
     }
+
+    fun lowShelfMagnitudeDb(
+        freqHz: Double,
+        centerHz: Double,
+        gainDb: Double,
+        q: Double = 0.71,
+        sampleRate: Double = SAMPLE_RATE
+    ): Double {
+        if (abs(gainDb) < 1e-6) return 0.0
+        val a = 10.0.pow(gainDb / 40.0)
+        val w0 = 2.0 * PI * centerHz / sampleRate
+        val cosW0 = cos(w0)
+        val alpha = sin(w0) / (2.0 * q)
+        val twoSqrtAAlpha = 2.0 * sqrt(a) * alpha
+        return evalBiquadDb(
+            freqHz,
+            a * ((a + 1.0) - (a - 1.0) * cosW0 + twoSqrtAAlpha),
+            2.0 * a * ((a - 1.0) - (a + 1.0) * cosW0),
+            a * ((a + 1.0) - (a - 1.0) * cosW0 - twoSqrtAAlpha),
+            (a + 1.0) + (a - 1.0) * cosW0 + twoSqrtAAlpha,
+            -2.0 * ((a - 1.0) + (a + 1.0) * cosW0),
+            (a + 1.0) + (a - 1.0) * cosW0 - twoSqrtAAlpha,
+            sampleRate
+        )
+    }
+
+    fun highShelfMagnitudeDb(
+        freqHz: Double,
+        centerHz: Double,
+        gainDb: Double,
+        q: Double = 0.71,
+        sampleRate: Double = SAMPLE_RATE
+    ): Double {
+        if (abs(gainDb) < 1e-6) return 0.0
+        val a = 10.0.pow(gainDb / 40.0)
+        val w0 = 2.0 * PI * centerHz / sampleRate
+        val cosW0 = cos(w0)
+        val alpha = sin(w0) / (2.0 * q)
+        val twoSqrtAAlpha = 2.0 * sqrt(a) * alpha
+        return evalBiquadDb(
+            freqHz,
+            a * ((a + 1.0) + (a - 1.0) * cosW0 + twoSqrtAAlpha),
+            -2.0 * a * ((a - 1.0) + (a + 1.0) * cosW0),
+            a * ((a + 1.0) + (a - 1.0) * cosW0 - twoSqrtAAlpha),
+            (a + 1.0) - (a - 1.0) * cosW0 + twoSqrtAAlpha,
+            2.0 * ((a - 1.0) - (a + 1.0) * cosW0),
+            (a + 1.0) - (a - 1.0) * cosW0 - twoSqrtAAlpha,
+            sampleRate
+        )
+    }
+
+    fun filterMagnitudeDb(freqHz: Double, filter: PeqFilter, sampleRate: Double = SAMPLE_RATE): Double =
+        when (filter.type) {
+            FilterType.PK -> peakingMagnitudeDb(freqHz, filter.frequencyHz, filter.gainDb, filter.q, sampleRate)
+            FilterType.LSC -> lowShelfMagnitudeDb(freqHz, filter.frequencyHz, filter.gainDb, filter.q, sampleRate)
+            FilterType.HSC -> highShelfMagnitudeDb(freqHz, filter.frequencyHz, filter.gainDb, filter.q, sampleRate)
+        }
 
     fun combinedResponseDb(freqHz: Double, filters: List<PeqFilter>): Double {
         var total = 0.0
         for (filter in filters) {
-            total += peakingMagnitudeDb(freqHz, filter.frequencyHz, filter.gainDb, filter.q)
+            total += filterMagnitudeDb(freqHz, filter)
         }
         return total
     }
@@ -263,49 +332,161 @@ object EqGenerator {
         }
     }
 
-    fun generate(measurement: ResponseCurve, target: ResponseCurve, constraints: EqConstraints = EqConstraints()): PeqResult {
+    /**
+     * Phase 2 Free-Frequency + Variable-Q + Low/High Shelf AutoEQ Optimizer:
+     * 1. Fits optional LSC (105 Hz) & HSC (8000 Hz) shelving filters for broad tonal tilt.
+     * 2. Greedily places free-frequency PK filters at the largest remaining error lobes,
+     *    estimating Q from lobe half-width.
+     * 3. Jointly refines (frequency, gain, Q) via coordinate descent to minimize RMS error.
+     */
+    fun generate(
+        measurement: ResponseCurve,
+        target: ResponseCurve,
+        constraints: EqConstraints = EqConstraints()
+    ): PeqResult {
         val measured = CurveMath.normalizeAt(measurement.activePoints)
         val wanted = CurveMath.normalizeAt(target.activePoints)
+        val maxF = constraints.maxFilters.coerceIn(1, 10)
+        val maxGain = constraints.maxGainDb.coerceIn(1.0, 15.0)
+        val minFreq = constraints.minFreqHz.coerceIn(20.0, 10000.0)
+        val maxFreq = constraints.maxFreqHz.coerceIn(minFreq + 50.0, 20000.0)
 
-        val evalGrid = (0 until 160).map { i ->
-            20.0 * exp(i.toDouble() / 159.0 * ln(20000.0 / 20.0))
+        val gridSize = 180
+        val evalGrid = DoubleArray(gridSize) { i ->
+            20.0 * exp(i.toDouble() / (gridSize - 1) * ln(20000.0 / 20.0))
         }
-        val targetError = DoubleArray(evalGrid.size) { i ->
+        val inBand = BooleanArray(gridSize) { i -> evalGrid[i] in minFreq..maxFreq }
+        val targetError = DoubleArray(gridSize) { i ->
             CurveMath.interpolate(wanted, evalGrid[i]) - CurveMath.interpolate(measured, evalGrid[i])
         }
 
-        val gains = DoubleArray(centers.size) { 0.0 }
-        val qs = DoubleArray(defaultQs.size) { (defaultQs[it] * constraints.qScale).coerceIn(0.4, 8.0) }
+        val placed = mutableListOf<PeqFilter>()
 
-        repeat(4) {
-            for (b in centers.indices) {
-                val fc = centers[b]
-                var residualAtCenter = 0.0
-                var weightSum = 0.0
-                for (i in evalGrid.indices) {
-                    val octDist = abs(ln(evalGrid[i] / fc) / ln(2.0))
-                    if (octDist <= 0.55) {
-                        var currentEq = 0.0
-                        for (other in centers.indices) {
-                            if (other != b && abs(gains[other]) > 0.01) {
-                                currentEq += peakingMagnitudeDb(evalGrid[i], centers[other], gains[other], qs[other])
-                            }
-                        }
-                        val w = exp(-0.5 * (octDist / 0.25).pow(2))
-                        residualAtCenter += (targetError[i] - currentEq) * w
-                        weightSum += w
-                    }
+        fun residualAt(index: Int, ignoreIdx: Int = -1): Double {
+            var eq = 0.0
+            for (k in placed.indices) {
+                if (k != ignoreIdx) eq += filterMagnitudeDb(evalGrid[index], placed[k])
+            }
+            return targetError[index] - eq
+        }
+
+        fun bandRms(candidate: PeqFilter? = null, replaceIdx: Int = -1): Double {
+            var sumSq = 0.0
+            var count = 0
+            for (i in 0 until gridSize) {
+                if (!inBand[i]) continue
+                var eq = 0.0
+                for (k in placed.indices) {
+                    val f = if (k == replaceIdx && candidate != null) candidate else placed[k]
+                    eq += filterMagnitudeDb(evalGrid[i], f)
                 }
-                val proposed = if (weightSum > 0.0) residualAtCenter / weightSum else 0.0
-                gains[b] = if (fc in constraints.minFreqHz..constraints.maxFreqHz) proposed.coerceIn(-constraints.maxGainDb, constraints.maxGainDb) else 0.0
+                if (replaceIdx < 0 && candidate != null) {
+                    eq += filterMagnitudeDb(evalGrid[i], candidate)
+                }
+                val r = targetError[i] - eq
+                sumSq += r * r
+                count++
+            }
+            return if (count > 0) sqrt(sumSq / count) else 0.0
+        }
+
+        // Step 1: Optional Low Shelf (105 Hz) & High Shelf (8000 Hz)
+        if (constraints.allowLowShelf && placed.size < maxF && 105.0 in minFreq..maxFreq) {
+            val bassErr = (0 until gridSize)
+                .filter { inBand[it] && evalGrid[it] in 25.0..120.0 }
+                .map { residualAt(it) }
+                .average()
+                .takeIf { it.isFinite() } ?: 0.0
+            if (abs(bassErr) >= 1.0) {
+                val cand = PeqFilter(placed.size + 1, 105.0, bassErr.coerceIn(-maxGain, maxGain), 0.71, FilterType.LSC)
+                if (bandRms(cand) < bandRms() - 0.08) placed += cand
+            }
+        }
+        if (constraints.allowHighShelf && placed.size < maxF && 8000.0 in minFreq..maxFreq) {
+            val airErr = (0 until gridSize)
+                .filter { inBand[it] && evalGrid[it] in 7000.0..16000.0 }
+                .map { residualAt(it) }
+                .average()
+                .takeIf { it.isFinite() } ?: 0.0
+            if (abs(airErr) >= 1.2) {
+                val cand = PeqFilter(placed.size + 1, 8000.0, airErr.coerceIn(-maxGain, maxGain), 0.71, FilterType.HSC)
+                if (bandRms(cand) < bandRms() - 0.08) placed += cand
             }
         }
 
-        val activeFilters = centers.indices.mapNotNull { b ->
-            val g = gains[b]
-            if (abs(g) < 0.45) null
-            else PeqFilter(index = b + 1, frequencyHz = centers[b], gainDb = g, q = qs[b])
-        }.sortedByDescending { abs(it.gainDb) }.take(constraints.maxFilters.coerceIn(1, 10)).sortedBy { it.frequencyHz }.mapIndexed { idx, filter -> filter.copy(index = idx + 1) }
+        // Step 2: Greedy free-frequency Peak placement
+        val qCandidates = listOf(0.8, 1.2, 1.8, 2.8, 4.2).map { (it * constraints.qScale).coerceIn(0.45, 7.5) }
+        while (placed.size < maxF) {
+            var bestIdx = -1
+            var bestAbs = 0.0
+            for (i in 0 until gridSize) {
+                if (!inBand[i]) continue
+                val a = abs(residualAt(i))
+                if (a > bestAbs) {
+                    bestAbs = a
+                    bestIdx = i
+                }
+            }
+            if (bestIdx < 0 || bestAbs < 0.55) break
+
+            val fc = evalGrid[bestIdx]
+            val rawGain = residualAt(bestIdx).coerceIn(-maxGain, maxGain)
+            val baseRms = bandRms()
+            var bestFilter: PeqFilter? = null
+            var bestRms = baseRms
+
+            for (q in qCandidates) {
+                for (gScale in listOf(0.75, 1.0)) {
+                    val cand = PeqFilter(placed.size + 1, fc, (rawGain * gScale).coerceIn(-maxGain, maxGain), q, FilterType.PK)
+                    val rms = bandRms(cand)
+                    if (rms < bestRms) {
+                        bestRms = rms
+                        bestFilter = cand
+                    }
+                }
+            }
+            if (bestFilter != null && bestRms < baseRms - 0.03) {
+                placed += bestFilter
+            } else {
+                break
+            }
+        }
+
+        // Step 3: Coordinate-descent joint refinement over (fc, gain, Q)
+        repeat(2) {
+            for (k in placed.indices) {
+                var cur = placed[k]
+                var curRms = bandRms()
+                // Refine gain
+                for (dg in listOf(-1.2, -0.5, 0.5, 1.2)) {
+                    val cand = cur.copy(gainDb = (cur.gainDb + dg).coerceIn(-maxGain, maxGain))
+                    val r = bandRms(cand, replaceIdx = k)
+                    if (r < curRms) { cur = cand; curRms = r }
+                }
+                // Refine frequency for PK filters
+                if (cur.type == FilterType.PK) {
+                    for (ratio in listOf(0.88, 0.94, 1.06, 1.14)) {
+                        val nf = (cur.frequencyHz * ratio).coerceIn(minFreq, maxFreq)
+                        val cand = cur.copy(frequencyHz = nf)
+                        val r = bandRms(cand, replaceIdx = k)
+                        if (r < curRms) { cur = cand; curRms = r }
+                    }
+                    // Refine Q
+                    for (qMul in listOf(0.75, 1.35)) {
+                        val nq = (cur.q * qMul).coerceIn(0.45, 7.5)
+                        val cand = cur.copy(q = nq)
+                        val r = bandRms(cand, replaceIdx = k)
+                        if (r < curRms) { cur = cand; curRms = r }
+                    }
+                }
+                placed[k] = cur
+            }
+        }
+
+        val activeFilters = placed
+            .filter { abs(it.gainDb) >= 0.40 }
+            .sortedBy { it.frequencyHz }
+            .mapIndexed { idx, f -> f.copy(index = idx + 1) }
 
         var maxPositiveBoost = 0.0
         for (i in 0 until 480) {
@@ -315,7 +496,7 @@ object EqGenerator {
         }
 
         val rmsBefore = sqrt(targetError.map { it * it }.average())
-        val rmsAfter = sqrt(evalGrid.indices.map { i ->
+        val rmsAfter = sqrt((0 until gridSize).map { i ->
             val residual = targetError[i] - combinedResponseDb(evalGrid[i], activeFilters)
             residual * residual
         }.average())
@@ -329,12 +510,12 @@ object EqGenerator {
     }
 
     fun parametricText(result: PeqResult): String = buildString {
-        appendLine("# Squig Native - 10-band biquad PEQ")
+        appendLine("# Squig Native - Free-frequency biquad PEQ")
         appendLine("# Preamp calculated from exact combined biquad peak gain (48 kHz)")
         appendLine("Preamp: " + format(result.preampDb) + " dB")
         result.filters.forEach { filter ->
             appendLine(
-                "Filter " + filter.index + ": ON PK Fc " +
+                "Filter " + filter.index + ": ON " + filter.type.code + " Fc " +
                     format(filter.frequencyHz) + " Hz Gain " +
                     format(filter.gainDb) + " dB Q " + format(filter.q)
             )

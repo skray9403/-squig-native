@@ -3,6 +3,11 @@ package dev.squignative.app
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.runtime.collectAsState
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Headphones
+import android.os.Build
+import android.Manifest
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -143,12 +148,74 @@ fun EqScreen(
         label = "swap_rotate"
     )
 
+    // System-Wide EQ Service state (Wavelet / Poweramp mode)
+    val systemEqStatus by SystemEqService.status.collectAsState()
+    var detectedOutput by remember { mutableStateOf(SystemEqService.probeCurrentOutput(context)) }
+    var limiterEnabled by remember { mutableStateOf(DeviceProfileStore.loadLimiterEnabled(context)) }
+    var autoSwitchEnabled by remember { mutableStateOf(DeviceProfileStore.loadAutoSwitchEnabled(context)) }
+    var savedProfiles by remember { mutableStateOf(DeviceProfileStore.loadProfiles(context)) }
+
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) {
+        SystemEqService.start(context)
+    }
+
+    fun startSystemEq() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            SystemEqService.start(context)
+        }
+    }
+
+    fun applySolvedToSystemEq(bindToCurrentDevice: Boolean) {
+        val m = sourceCurve ?: return
+        val t = targetCurve ?: return
+        val res = solvedResult ?: EqGenerator.generate(m, t)
+        solvedResult = res
+        val out = if (systemEqStatus.running) systemEqStatus.connectedOutput else detectedOutput
+        val profileName = "${m.name.take(20)} → ${t.name.take(18)}"
+        val existing = savedProfiles.toMutableList()
+        if (bindToCurrentDevice) {
+            // Unbind any older profile from this exact output device
+            for (i in existing.indices) {
+                if (existing[i].boundDeviceKey == out.deviceKey) {
+                    existing[i] = existing[i].copy(boundDeviceKey = null, boundDeviceLabel = null)
+                }
+            }
+        }
+        val profile = SavedEqProfile(
+            name = profileName,
+            preampDb = res.preampDb,
+            filters = res.filters,
+            boundDeviceKey = if (bindToCurrentDevice) out.deviceKey else null,
+            boundDeviceLabel = if (bindToCurrentDevice) out.label else null
+        )
+        existing.removeAll { it.name == profile.name }
+        existing.add(0, profile)
+        savedProfiles = existing
+        DeviceProfileStore.saveProfiles(context, existing)
+        DeviceProfileStore.savePrefs(context, profile.id, limiterEnabled, autoSwitchEnabled)
+        if (!systemEqStatus.running) {
+            startSystemEq()
+        } else {
+            SystemEqService.refresh(context)
+        }
+        onShowMessage(
+            if (bindToCurrentDevice) "System EQ active & bound to ${out.label}"
+            else "System EQ active across all apps"
+        )
+    }
+
     // Collapsible Advanced AutoEQ constraints menu (hidden by default)
     var showAdvancedConstraints by remember { mutableStateOf(false) }
     var maxFilters by remember { mutableFloatStateOf(10f) }
     var maxFreqHz by remember { mutableFloatStateOf(20000f) }
     var maxGainDb by remember { mutableFloatStateOf(12f) }
     var qScale by remember { mutableFloatStateOf(1.0f) }
+    var allowLowShelf by remember { mutableStateOf(true) }
+    var allowHighShelf by remember { mutableStateOf(true) }
 
     var toneSlider by remember { mutableFloatStateOf(0.566f) }
     val toneHz = remember(toneSlider) { 20.0 * exp(toneSlider.toDouble() * ln(20000.0 / 20.0)) }
@@ -225,7 +292,9 @@ fun EqScreen(
             maxFilters = maxFilters.toInt().coerceIn(1, 10),
             maxFreqHz = maxFreqHz.toDouble(),
             maxGainDb = maxGainDb.toDouble(),
-            qScale = qScale.toDouble()
+            qScale = qScale.toDouble(),
+            allowLowShelf = allowLowShelf,
+            allowHighShelf = allowHighShelf
         )
         val res = EqGenerator.generate(m, t, constraints)
         solvedResult = res
@@ -543,6 +612,19 @@ fun EqScreen(
                                 Text("${String.format(Locale.US, "%.2f", qScale)}×", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                             }
                             Slider(value = qScale, onValueChange = { qScale = it }, valueRange = 0.5f..2.0f)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Low shelf (LSC) & High shelf (HSC)", style = MaterialTheme.typography.bodySmall)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text("LSC", style = MaterialTheme.typography.labelSmall)
+                                    Switch(checked = allowLowShelf, onCheckedChange = { allowLowShelf = it })
+                                    Text("HSC", style = MaterialTheme.typography.labelSmall)
+                                    Switch(checked = allowHighShelf, onCheckedChange = { allowHighShelf = it })
+                                }
+                            }
                         }
                     }
                 }
@@ -564,6 +646,124 @@ fun EqScreen(
                 postEqPoints = postEqPoints,
                 interactive = true
             )
+
+            // System-Wide Equalizer (Wavelet / Poweramp mode — works on 3.5mm, USB-C, and Bluetooth)
+            val liveOutput = if (systemEqStatus.running) systemEqStatus.connectedOutput else detectedOutput
+            Text(
+                text = "System-Wide EQ (All Apps)",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Surface(
+                    shape = groupedItemShape(0, 2),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Rounded.Headphones,
+                                contentDescription = null,
+                                tint = if (systemEqStatus.running) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${liveOutput.transport} · ${liveOutput.label}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (systemEqStatus.running) {
+                                        systemEqStatus.activeProfile?.name?.let { "Active: $it" } ?: "Service running · Apply an AutoEQ"
+                                    } else "Off · Works on 3.5 mm, USB-C & Bluetooth",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Switch(
+                                checked = systemEqStatus.running,
+                                onCheckedChange = { on ->
+                                    detectedOutput = SystemEqService.probeCurrentOutput(context)
+                                    if (on) startSystemEq() else SystemEqService.stop(context)
+                                }
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = { applySolvedToSystemEq(bindToCurrentDevice = false) },
+                                enabled = solvedResult != null,
+                                shape = CircleShape,
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(vertical = 10.dp)
+                            ) { Text("Apply live EQ") }
+                            FilledTonalButton(
+                                onClick = { applySolvedToSystemEq(bindToCurrentDevice = true) },
+                                enabled = solvedResult != null,
+                                shape = CircleShape,
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(vertical = 10.dp)
+                            ) {
+                                Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Bind device", maxLines = 1)
+                            }
+                        }
+                    }
+                }
+                Surface(
+                    shape = groupedItemShape(1, 2),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Limiter", style = MaterialTheme.typography.bodySmall)
+                            Switch(
+                                checked = limiterEnabled,
+                                onCheckedChange = {
+                                    limiterEnabled = it
+                                    DeviceProfileStore.savePrefs(context, systemEqStatus.activeProfile?.id, limiterEnabled, autoSwitchEnabled)
+                                    SystemEqService.refresh(context)
+                                }
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Auto-switch", style = MaterialTheme.typography.bodySmall)
+                            Switch(
+                                checked = autoSwitchEnabled,
+                                onCheckedChange = {
+                                    autoSwitchEnabled = it
+                                    DeviceProfileStore.savePrefs(context, systemEqStatus.activeProfile?.id, limiterEnabled, autoSwitchEnabled)
+                                    SystemEqService.refresh(context)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
 
             // Native A/B Sound Tools Lab (Music + Pink Noise + Tone Generator)
             Row(
@@ -847,7 +1047,7 @@ fun EqScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = "PK ${filter.index}",
+                                        text = "${filter.type.code} ${filter.index}",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.weight(0.85f)

@@ -93,7 +93,7 @@ object EqExportEngine {
                     appendLine("Filter $slot: OFF PK Fc 0 Hz Gain 0.0 dB Q 0.000")
                 } else {
                     appendLine(
-                        "Filter $slot: ON PK Fc ${format(filter.frequencyHz)} Hz " +
+                        "Filter $slot: ON ${filter.type.code} Fc ${format(filter.frequencyHz)} Hz " +
                             "Gain ${format(filter.gainDb)} dB Q ${formatQ(filter.q)}"
                     )
                 }
