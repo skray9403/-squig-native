@@ -102,11 +102,11 @@ class SystemEqService : Service() {
             val sessionId = intent.getIntExtra(AudioEffect.EXTRA_AUDIO_SESSION, -1)
             if (sessionId <= 0) return
             when (action) {
-                AudioEffect.ACTION_OPEN_AUDIO_EFFECT_SESSION -> {
+                AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION -> {
                     attachToSession(sessionId)
                     publishStatus()
                 }
-                AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_SESSION -> {
+                AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION -> {
                     releaseSession(sessionId)
                     publishStatus()
                 }
@@ -136,8 +136,8 @@ class SystemEqService : Service() {
         )
 
         val filter = IntentFilter().apply {
-            addAction(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_SESSION)
-            addAction(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_SESSION)
+            addAction(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION)
+            addAction(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(sessionReceiver, filter, RECEIVER_EXPORTED)

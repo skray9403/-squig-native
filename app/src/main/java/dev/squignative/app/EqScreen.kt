@@ -169,45 +169,6 @@ fun EqScreen(
         }
     }
 
-    fun applySolvedToSystemEq(bindToCurrentDevice: Boolean) {
-        val m = sourceCurve ?: return
-        val t = targetCurve ?: return
-        val res = solvedResult ?: EqGenerator.generate(m, t)
-        solvedResult = res
-        val out = if (systemEqStatus.running) systemEqStatus.connectedOutput else detectedOutput
-        val profileName = "${m.name.take(20)} → ${t.name.take(18)}"
-        val existing = savedProfiles.toMutableList()
-        if (bindToCurrentDevice) {
-            // Unbind any older profile from this exact output device
-            for (i in existing.indices) {
-                if (existing[i].boundDeviceKey == out.deviceKey) {
-                    existing[i] = existing[i].copy(boundDeviceKey = null, boundDeviceLabel = null)
-                }
-            }
-        }
-        val profile = SavedEqProfile(
-            name = profileName,
-            preampDb = res.preampDb,
-            filters = res.filters,
-            boundDeviceKey = if (bindToCurrentDevice) out.deviceKey else null,
-            boundDeviceLabel = if (bindToCurrentDevice) out.label else null
-        )
-        existing.removeAll { it.name == profile.name }
-        existing.add(0, profile)
-        savedProfiles = existing
-        DeviceProfileStore.saveProfiles(context, existing)
-        DeviceProfileStore.savePrefs(context, profile.id, limiterEnabled, autoSwitchEnabled)
-        if (!systemEqStatus.running) {
-            startSystemEq()
-        } else {
-            SystemEqService.refresh(context)
-        }
-        onShowMessage(
-            if (bindToCurrentDevice) "System EQ active & bound to ${out.label}"
-            else "System EQ active across all apps"
-        )
-    }
-
     // Collapsible Advanced AutoEQ constraints menu (hidden by default)
     var showAdvancedConstraints by remember { mutableStateOf(false) }
     var maxFilters by remember { mutableFloatStateOf(10f) }
@@ -302,6 +263,45 @@ fun EqScreen(
         abUseEq = true
         audioEngine.setPeq(res)
         onShowMessage("AutoEQ solved (${res.filters.size} bands).")
+    }
+
+    fun applySolvedToSystemEq(bindToCurrentDevice: Boolean) {
+        val m = sourceCurve ?: return
+        val t = targetCurve ?: return
+        val res = solvedResult ?: EqGenerator.generate(m, t)
+        solvedResult = res
+        val out = if (systemEqStatus.running) systemEqStatus.connectedOutput else detectedOutput
+        val profileName = "${m.name.take(20)} → ${t.name.take(18)}"
+        val existing = savedProfiles.toMutableList()
+        if (bindToCurrentDevice) {
+            // Unbind any older profile from this exact output device
+            for (i in existing.indices) {
+                if (existing[i].boundDeviceKey == out.deviceKey) {
+                    existing[i] = existing[i].copy(boundDeviceKey = null, boundDeviceLabel = null)
+                }
+            }
+        }
+        val profile = SavedEqProfile(
+            name = profileName,
+            preampDb = res.preampDb,
+            filters = res.filters,
+            boundDeviceKey = if (bindToCurrentDevice) out.deviceKey else null,
+            boundDeviceLabel = if (bindToCurrentDevice) out.label else null
+        )
+        existing.removeAll { it.name == profile.name }
+        existing.add(0, profile)
+        savedProfiles = existing
+        DeviceProfileStore.saveProfiles(context, existing)
+        DeviceProfileStore.savePrefs(context, profile.id, limiterEnabled, autoSwitchEnabled)
+        if (!systemEqStatus.running) {
+            startSystemEq()
+        } else {
+            SystemEqService.refresh(context)
+        }
+        onShowMessage(
+            if (bindToCurrentDevice) "System EQ active & bound to ${out.label}"
+            else "System EQ active across all apps"
+        )
     }
 
     val postEqPoints = remember(sourceCurve, solvedResult) {
