@@ -2,7 +2,6 @@ package dev.squignative.app
 
 import android.content.Context
 import android.media.AudioDeviceInfo
-import android.os.Build
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -14,18 +13,44 @@ data class ConnectedAudioOutput(
     val transport: String // "Bluetooth", "USB-C", "3.5 mm", "Speaker"
 )
 
+enum class VolumeTier(
+    val shortLabel: String,
+    val rangeLabel: String,
+    val minPercent: Int,
+    val maxPercent: Int
+) {
+    ANY("Any vol", "0–100%", 0, 100),
+    LOW("Low", "0–35%", 0, 35),
+    MEDIUM("Mid", "36–70%", 36, 70),
+    HIGH("High", "71–100%", 71, 100);
+
+    fun matches(volumePercent: Int): Boolean = volumePercent in minPercent..maxPercent
+
+    companion object {
+        fun forPercent(percent: Int): VolumeTier = when {
+            percent <= 35 -> LOW
+            percent <= 70 -> MEDIUM
+            else -> HIGH
+        }
+    }
+}
+
 data class SavedEqProfile(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
     val preampDb: Double,
     val filters: List<PeqFilter>,
     val boundDeviceKey: String? = null,
-    val boundDeviceLabel: String? = null
+    val boundDeviceLabel: String? = null,
+    val modeName: String = "Default",
+    val volumeTier: VolumeTier = VolumeTier.ANY
 )
 
 object DeviceProfileStore {
     private const val PROFILES_FILE = "system_eq_profiles_v1.json"
     private const val PREFS = "squig_system_eq_prefs"
+
+    val DEFAULT_MODES = listOf("Default", "ANC On", "ANC Off", "Transparency", "Bass", "Vocal")
 
     fun describeDevice(device: AudioDeviceInfo): ConnectedAudioOutput? {
         val rawName = device.productName?.toString()?.trim().orEmpty()
@@ -60,6 +85,68 @@ object DeviceProfileStore {
         return ConnectedAudioOutput("speaker:builtin", "Phone speaker", "Speaker")
     }
 
+    /**
+     * Resolves the most specific profile for the current (device, mode, volumePercent):
+     * 1. Device + exact Mode + exact VolumeTier (Low/Mid/High)
+     * 2. Device + exact Mode + Any volume
+     * 3. Device + Default mode + exact VolumeTier
+     * 4. Device + Default mode + Any volume
+     * 5. Global (unbound) + exact Mode + exact VolumeTier
+     * 6. Global (unbound) + exact Mode + Any volume
+     * 7. Fallback activeProfileId
+     */
+    fun resolveBestProfile(
+        profiles: List<SavedEqProfile>,
+        deviceKey: String,
+        activeMode: String,
+        volumePercent: Int,
+        fallbackProfileId: String?
+    ): SavedEqProfile? {
+        val deviceProfiles = profiles.filter { it.boundDeviceKey == deviceKey }
+        if (deviceProfiles.isNotEmpty()) {
+            deviceProfiles.firstOrNull {
+                it.modeName.equals(activeMode, ignoreCase = true) &&
+                    it.volumeTier != VolumeTier.ANY && it.volumeTier.matches(volumePercent)
+            }?.let { return it }
+
+            deviceProfiles.firstOrNull {
+                it.modeName.equals(activeMode, ignoreCase = true) && it.volumeTier == VolumeTier.ANY
+            }?.let { return it }
+
+            deviceProfiles.firstOrNull {
+                it.modeName.equals("Default", ignoreCase = true) &&
+                    it.volumeTier != VolumeTier.ANY && it.volumeTier.matches(volumePercent)
+            }?.let { return it }
+
+            deviceProfiles.firstOrNull {
+                it.volumeTier != VolumeTier.ANY && it.volumeTier.matches(volumePercent)
+            }?.let { return it }
+
+            deviceProfiles.firstOrNull {
+                it.modeName.equals("Default", ignoreCase = true)
+            }?.let { return it }
+
+            return deviceProfiles.first()
+        }
+
+        // Check global (unbound) profiles matching mode & volume tier
+        val globalProfiles = profiles.filter { it.boundDeviceKey == null }
+        globalProfiles.firstOrNull {
+            it.modeName.equals(activeMode, ignoreCase = true) &&
+                it.volumeTier != VolumeTier.ANY && it.volumeTier.matches(volumePercent)
+        }?.let { return it }
+
+        globalProfiles.firstOrNull {
+            it.modeName.equals(activeMode, ignoreCase = true) && it.volumeTier == VolumeTier.ANY
+        }?.let { return it }
+
+        globalProfiles.firstOrNull {
+            it.volumeTier != VolumeTier.ANY && it.volumeTier.matches(volumePercent)
+        }?.let { return it }
+
+        return profiles.firstOrNull { it.id == fallbackProfileId } ?: profiles.firstOrNull()
+    }
+
     fun loadProfiles(context: Context): List<SavedEqProfile> {
         val file = File(context.filesDir, PROFILES_FILE)
         if (!file.exists()) return emptyList()
@@ -86,6 +173,9 @@ object DeviceProfileStore {
                             )
                         }
                     }
+                    val tier = runCatching {
+                        VolumeTier.valueOf(obj.optString("volumeTier", VolumeTier.ANY.name))
+                    }.getOrDefault(VolumeTier.ANY)
                     add(
                         SavedEqProfile(
                             id = obj.optString("id", UUID.randomUUID().toString()),
@@ -93,7 +183,9 @@ object DeviceProfileStore {
                             preampDb = obj.optDouble("preampDb", 0.0),
                             filters = filters,
                             boundDeviceKey = obj.optString("boundDeviceKey").takeIf { it.isNotBlank() },
-                            boundDeviceLabel = obj.optString("boundDeviceLabel").takeIf { it.isNotBlank() }
+                            boundDeviceLabel = obj.optString("boundDeviceLabel").takeIf { it.isNotBlank() },
+                            modeName = obj.optString("modeName", "Default").ifBlank { "Default" },
+                            volumeTier = tier
                         )
                     )
                 }
@@ -123,6 +215,8 @@ object DeviceProfileStore {
                     .put("filters", fArr)
                     .put("boundDeviceKey", p.boundDeviceKey ?: "")
                     .put("boundDeviceLabel", p.boundDeviceLabel ?: "")
+                    .put("modeName", p.modeName)
+                    .put("volumeTier", p.volumeTier.name)
             )
         }
         val file = File(context.filesDir, PROFILES_FILE)
@@ -147,6 +241,18 @@ object DeviceProfileStore {
             .putBoolean("auto_switch_enabled", autoSwitchEnabled)
             .apply()
     }
+
+    fun saveActiveMode(context: Context, modeName: String) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString("active_mode", modeName.ifBlank { "Default" })
+            .apply()
+    }
+
+    fun loadActiveMode(context: Context): String =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString("active_mode", "Default")
+            ?.ifBlank { "Default" } ?: "Default"
 
     fun loadActiveProfileId(context: Context): String? =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
