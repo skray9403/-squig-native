@@ -3,33 +3,61 @@ package dev.squignative.app
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -368,23 +396,49 @@ object SquigCatalogRepository {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SquigCatalogScreen(
     onImported: (List<ResponseCurve>) -> Unit,
-    onTargetImported: (ResponseCurve) -> Unit
+    onTargetImported: (ResponseCurve) -> Unit,
+    onImportLocal: (Boolean) -> Unit,
+    onClose: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var selectedSource by remember { mutableStateOf(SquigCatalogSources.all.first()) }
+    var sourceMenuOpen by remember { mutableStateOf(false) }
+    var importMenuOpen by remember { mutableStateOf(false) }
     var selectedTab by remember { mutableStateOf(CatalogTab.MEASUREMENTS) }
     var search by remember { mutableStateOf("") }
     var entries by remember { mutableStateOf<List<SquigCatalogEntry>>(emptyList()) }
     var targetEntries by remember { mutableStateOf<List<SquigTargetEntry>>(emptyList()) }
+    var downloadedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var addedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var addedCount by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(false) }
-    var importing by remember { mutableStateOf<String?>(null) }
+    var importingKey by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
-    var stats by remember { mutableStateOf(SquigLocalRepository.stats(context)) }
+    var stats by remember { mutableStateOf(LocalRepositoryStats(0, 0, 0)) }
+
+    suspend fun computeDownloadedKeys(
+        source: SquigCatalogSource,
+        meas: List<SquigCatalogEntry>,
+        tgts: List<SquigTargetEntry>
+    ): Set<String> = withContext(Dispatchers.IO) {
+        buildSet {
+            meas.forEach { e ->
+                if (SquigCatalogRepository.isMeasurementDownloaded(context, source, e)) {
+                    add("m:${e.sourceId}:${e.fileName}")
+                }
+            }
+            tgts.forEach { t ->
+                if (SquigCatalogRepository.isTargetDownloaded(context, source, t)) {
+                    add("t:${t.sourceId}:${t.fileName}")
+                }
+            }
+        }
+    }
 
     fun refresh(source: SquigCatalogSource, tab: CatalogTab = selectedTab) {
         if (!source.canBrowse) return
@@ -397,6 +451,7 @@ fun SquigCatalogScreen(
                 } else {
                     targetEntries = withContext(Dispatchers.IO) { SquigCatalogRepository.refreshTargets(context, source) }
                 }
+                downloadedKeys = computeDownloadedKeys(source, entries, targetEntries)
                 stats = withContext(Dispatchers.IO) { SquigLocalRepository.stats(context) }
             } catch (e: Exception) {
                 error = e.message ?: "Catalogue refresh failed."
@@ -409,24 +464,32 @@ fun SquigCatalogScreen(
     LaunchedEffect(selectedSource.id) {
         entries = emptyList()
         targetEntries = emptyList()
+        downloadedKeys = emptySet()
         error = null
+        stats = withContext(Dispatchers.IO) { SquigLocalRepository.stats(context) }
         if (selectedSource.canBrowse) {
             loading = true
             try {
-                entries = withContext(Dispatchers.IO) {
+                val cachedMeas = withContext(Dispatchers.IO) {
                     SquigCatalogRepository.loadCachedCatalogue(context, selectedSource)
                 }
-                targetEntries = withContext(Dispatchers.IO) {
+                val cachedTgts = withContext(Dispatchers.IO) {
                     SquigCatalogRepository.loadCachedTargets(context, selectedSource)
                 }
-                if (selectedTab == CatalogTab.MEASUREMENTS) {
+                entries = cachedMeas
+                targetEntries = cachedTgts
+                downloadedKeys = computeDownloadedKeys(selectedSource, cachedMeas, cachedTgts)
+                // Only hit network automatically if the active tab has no cached entries yet
+                if (selectedTab == CatalogTab.MEASUREMENTS && cachedMeas.isEmpty()) {
                     entries = withContext(Dispatchers.IO) {
                         SquigCatalogRepository.refreshCatalogue(context, selectedSource)
                     }
-                } else {
+                    downloadedKeys = computeDownloadedKeys(selectedSource, entries, targetEntries)
+                } else if (selectedTab == CatalogTab.TARGETS && cachedTgts.isEmpty()) {
                     targetEntries = withContext(Dispatchers.IO) {
                         SquigCatalogRepository.refreshTargets(context, selectedSource)
                     }
+                    downloadedKeys = computeDownloadedKeys(selectedSource, entries, targetEntries)
                 }
             } catch (e: Exception) {
                 error = e.message ?: "Catalogue unavailable."
@@ -438,171 +501,441 @@ fun SquigCatalogScreen(
 
     val filteredMeasurements = remember(entries, search) {
         if (search.isBlank()) entries else entries.filter {
-            it.brand.contains(search, true) || it.model.contains(search, true)
+            it.brand.contains(search, ignoreCase = true) || it.model.contains(search, ignoreCase = true)
         }
     }
     val filteredTargets = remember(targetEntries, search) {
-        if (search.isBlank()) targetEntries else targetEntries.filter { it.name.contains(search, true) }
+        if (search.isBlank()) targetEntries else targetEntries.filter {
+            it.name.contains(search, ignoreCase = true)
+        }
     }
 
-    Column(
-        Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Text("Online measurement library", style = MaterialTheme.typography.headlineSmall)
-        Text(
-            "Catalogues are cached locally. Measurement and target files download only when added, then remain available offline.",
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.bodySmall
-        )
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            SquigCatalogSources.all.forEach { source ->
-                FilterChip(
-                    selected = selectedSource.id == source.id,
-                    onClick = { selectedSource = source },
-                    label = { Text(source.name, style = MaterialTheme.typography.labelSmall) }
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            TopAppBar(
+                title = { Text("Add curve", style = MaterialTheme.typography.headlineSmall) },
+                navigationIcon = {
+                    FilledTonalIconButton(
+                        onClick = onClose,
+                        modifier = Modifier.padding(start = 8.dp),
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            contentColor = MaterialTheme.colorScheme.onSurface
+                        )
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                actions = {
+                    Box(modifier = Modifier.padding(end = 12.dp)) {
+                        Button(
+                            onClick = { importMenuOpen = true },
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
+                        ) {
+                            Text("Import file")
+                        }
+                        DropdownMenu(
+                            expanded = importMenuOpen,
+                            onDismissRequest = { importMenuOpen = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Local measurement (.txt / .csv)") },
+                                onClick = {
+                                    importMenuOpen = false
+                                    onImportLocal(false)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Local target (.txt / .csv)") },
+                                onClick = {
+                                    importMenuOpen = false
+                                    onImportLocal(true)
+                                }
+                            )
+                        }
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background
                 )
-            }
-        }
-        if (!selectedSource.canBrowse) {
-            Card {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(selectedSource.description, style = MaterialTheme.typography.bodyMedium)
+            )
+        },
+        bottomBar = {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                shape = CircleShape,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                tonalElevation = 2.dp,
+                shadowElevation = 4.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 22.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Text(
-                        "This source does not expose the supported phone_book.json format. It is listed as an external graph, not as an importable catalogue.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = when (addedCount) {
+                            0 -> "Select curves to add"
+                            1 -> "1 curve added"
+                            else -> "$addedCount curves added"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
-                    Button(onClick = {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(selectedSource.baseUrl)))
-                    }) { Text("Open ${selectedSource.name}") }
+                    Button(
+                        onClick = onClose,
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp)
+                    ) {
+                        Text("View graph")
+                    }
                 }
             }
-        } else {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = selectedTab == CatalogTab.MEASUREMENTS,
-                    onClick = { selectedTab = CatalogTab.MEASUREMENTS; refresh(selectedSource, CatalogTab.MEASUREMENTS) },
-                    label = { Text("Measurements") }
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Compact 19-source dropdown selector (replaces 19 wrapping chips)
+            ExposedDropdownMenuBox(
+                expanded = sourceMenuOpen,
+                onExpandedChange = { sourceMenuOpen = it },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                OutlinedTextField(
+                    value = selectedSource.name,
+                    onValueChange = {},
+                    readOnly = true,
+                    singleLine = true,
+                    label = { Text("Database source (${SquigCatalogSources.all.size})") },
+                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = sourceMenuOpen) },
+                    shape = RoundedCornerShape(18.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
+                    ),
+                    modifier = Modifier
+                        .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                        .fillMaxWidth()
                 )
-                FilterChip(
-                    selected = selectedTab == CatalogTab.TARGETS,
-                    onClick = { selectedTab = CatalogTab.TARGETS; refresh(selectedSource, CatalogTab.TARGETS) },
-                    label = { Text("Targets") }
-                )
-            }
-            OutlinedTextField(
-                value = search,
-                onValueChange = { search = it },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                label = { Text(if (selectedTab == CatalogTab.MEASUREMENTS) "Search brand or model" else "Search target") }
-            )
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(
-                    "${if (selectedTab == CatalogTab.MEASUREMENTS) filteredMeasurements.size else filteredTargets.size} entries · ${selectedSource.name}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                OutlinedButton(
-                    onClick = { refresh(selectedSource, selectedTab) },
-                    enabled = !loading
-                ) { Text("Refresh") }
-            }
-            Text(
-                "Offline library: ${stats.measurementCount} measurement files · ${stats.targetCount} target files · ${stats.totalBytes / 1024} KB",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-            if (loading) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) { CircularProgressIndicator() }
-            } else if (selectedTab == CatalogTab.MEASUREMENTS) {
-                LazyColumn(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ExposedDropdownMenu(
+                    expanded = sourceMenuOpen,
+                    onDismissRequest = { sourceMenuOpen = false }
                 ) {
-                    items(filteredMeasurements, key = { it.sourceId + it.fileName + it.model }) { entry ->
-                        val downloaded = SquigCatalogRepository.isMeasurementDownloaded(context, selectedSource, entry)
-                        Card {
-                            Row(
-                                Modifier.fillMaxWidth().padding(12.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(entry.model, style = MaterialTheme.typography.titleSmall)
-                                    Text(entry.brand, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    if (downloaded) Text("Available offline", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
-                                }
-                                Button(
-                                    enabled = importing == null,
-                                    onClick = {
-                                        importing = entry.fileName
-                                        scope.launch {
-                                            try {
-                                                val curves = withContext(Dispatchers.IO) {
-                                                    SquigCatalogRepository.loadMeasurement(context, selectedSource, entry)
-                                                }
-                                                onImported(curves)
-                                                stats = withContext(Dispatchers.IO) { SquigLocalRepository.stats(context) }
-                                            } catch (e: Exception) {
-                                                error = e.message ?: "Could not load this measurement."
-                                            } finally {
-                                                importing = null
-                                            }
-                                        }
+                    SquigCatalogSources.all.forEach { source ->
+                        DropdownMenuItem(
+                            text = {
+                                Column {
+                                    Text(source.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (!source.canBrowse) {
+                                        Text(
+                                            "External web database",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                     }
-                                ) { Text(if (importing == entry.fileName) "Loading…" else if (downloaded) "Load" else "Add") }
+                                }
+                            },
+                            onClick = {
+                                selectedSource = source
+                                sourceMenuOpen = false
                             }
+                        )
+                    }
+                }
+            }
+
+            if (!selectedSource.canBrowse) {
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(selectedSource.description, style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "This source does not expose a public phone_book.json manifest. Open it in your browser or import a downloaded file.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Button(
+                            onClick = {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(selectedSource.baseUrl)))
+                            },
+                            shape = CircleShape
+                        ) {
+                            Text("Open ${selectedSource.name}")
                         }
                     }
                 }
             } else {
-                LazyColumn(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                // Measurements | Targets SegmentedButtonRow
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    SegmentedButton(
+                        selected = selectedTab == CatalogTab.MEASUREMENTS,
+                        onClick = {
+                            selectedTab = CatalogTab.MEASUREMENTS
+                            if (entries.isEmpty()) refresh(selectedSource, CatalogTab.MEASUREMENTS)
+                        },
+                        shape = SegmentedButtonDefaults.itemShape(0, 2)
+                    ) { Text("Measurements") }
+                    SegmentedButton(
+                        selected = selectedTab == CatalogTab.TARGETS,
+                        onClick = {
+                            selectedTab = CatalogTab.TARGETS
+                            if (targetEntries.isEmpty()) refresh(selectedSource, CatalogTab.TARGETS)
+                        },
+                        shape = SegmentedButtonDefaults.itemShape(1, 2)
+                    ) { Text("Targets") }
+                }
+
+                // Search pill + Refresh button
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    items(filteredTargets, key = { it.sourceId + it.fileName }) { entry ->
-                        val downloaded = SquigCatalogRepository.isTargetDownloaded(context, selectedSource, entry)
-                        Card {
-                            Row(
-                                Modifier.fillMaxWidth().padding(12.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    OutlinedTextField(
+                        value = search,
+                        onValueChange = { search = it },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        shape = CircleShape,
+                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                        placeholder = {
+                            Text(if (selectedTab == CatalogTab.MEASUREMENTS) "Search brand or model…" else "Search target…")
+                        },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
+                        )
+                    )
+                    FilledTonalIconButton(
+                        onClick = { refresh(selectedSource, selectedTab) },
+                        enabled = !loading,
+                        modifier = Modifier.size(48.dp),
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            contentColor = MaterialTheme.colorScheme.primary
+                        )
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh catalogue")
+                    }
+                }
+
+                val shownCount = if (selectedTab == CatalogTab.MEASUREMENTS) filteredMeasurements.size else filteredTargets.size
+                Text(
+                    text = "$shownCount entries · ${stats.measurementCount + stats.targetCount} cached offline (${stats.totalBytes / 1024} KB)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
+
+                if (loading) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+
+                error?.let { err ->
+                    Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+
+                if (selectedTab == CatalogTab.MEASUREMENTS) {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                        contentPadding = PaddingValues(bottom = 12.dp)
+                    ) {
+                        itemsIndexed(
+                            items = filteredMeasurements,
+                            key = { _, it -> it.sourceId + "|" + it.fileName + "|" + it.model }
+                        ) { index, entry ->
+                            val itemKey = "m:${entry.sourceId}:${entry.fileName}"
+                            val downloaded = itemKey in downloadedKeys
+                            val added = itemKey in addedKeys
+                            Surface(
+                                shape = groupedItemShape(index, filteredMeasurements.size),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(entry.name, style = MaterialTheme.typography.titleSmall)
-                                    Text(entry.fileName, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    if (downloaded) Text("Available offline", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
-                                }
-                                Button(
-                                    enabled = importing == null,
-                                    onClick = {
-                                        importing = entry.fileName
-                                        scope.launch {
-                                            try {
-                                                val curve = withContext(Dispatchers.IO) {
-                                                    SquigCatalogRepository.loadTarget(context, selectedSource, entry)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = entry.model,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = if (downloaded) "${entry.brand} · Offline" else entry.brand,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    FilledTonalButton(
+                                        enabled = importingKey == null,
+                                        shape = CircleShape,
+                                        colors = ButtonDefaults.filledTonalButtonColors(
+                                            containerColor = if (added) MaterialTheme.colorScheme.tertiaryContainer
+                                            else MaterialTheme.colorScheme.primaryContainer,
+                                            contentColor = if (added) MaterialTheme.colorScheme.onTertiaryContainer
+                                            else MaterialTheme.colorScheme.onPrimaryContainer
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                                        onClick = {
+                                            importingKey = itemKey
+                                            scope.launch {
+                                                try {
+                                                    val loaded = withContext(Dispatchers.IO) {
+                                                        SquigCatalogRepository.loadMeasurement(context, selectedSource, entry)
+                                                    }
+                                                    onImported(loaded)
+                                                    addedKeys = addedKeys + itemKey
+                                                    downloadedKeys = downloadedKeys + itemKey
+                                                    addedCount += loaded.size
+                                                    stats = withContext(Dispatchers.IO) { SquigLocalRepository.stats(context) }
+                                                } catch (e: Exception) {
+                                                    error = e.message ?: "Could not load this measurement."
+                                                } finally {
+                                                    importingKey = null
                                                 }
-                                                onTargetImported(curve)
-                                                stats = withContext(Dispatchers.IO) { SquigLocalRepository.stats(context) }
-                                            } catch (e: Exception) {
-                                                error = e.message ?: "Could not load this target."
-                                            } finally {
-                                                importing = null
                                             }
                                         }
+                                    ) {
+                                        Text(
+                                            when {
+                                                importingKey == itemKey -> "…"
+                                                added -> "Added ✓"
+                                                else -> "+ Add"
+                                            }
+                                        )
                                     }
-                                ) { Text(if (importing == entry.fileName) "Loading…" else if (downloaded) "Load" else "Add") }
+                                }
                             }
                         }
                     }
-                    if (filteredTargets.isEmpty()) {
-                        item {
-                            Text(
-                                "No target manifest was discovered for this source. Refreshing cannot invent a target list; use Import target for a local TXT/CSV file.",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodySmall
-                            )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                        contentPadding = PaddingValues(bottom = 12.dp)
+                    ) {
+                        itemsIndexed(
+                            items = filteredTargets,
+                            key = { _, it -> it.sourceId + "|" + it.fileName }
+                        ) { index, entry ->
+                            val itemKey = "t:${entry.sourceId}:${entry.fileName}"
+                            val downloaded = itemKey in downloadedKeys
+                            val added = itemKey in addedKeys
+                            Surface(
+                                shape = groupedItemShape(index, filteredTargets.size),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = entry.name,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = if (downloaded) "${entry.fileName} · Offline" else entry.fileName,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    FilledTonalButton(
+                                        enabled = importingKey == null,
+                                        shape = CircleShape,
+                                        colors = ButtonDefaults.filledTonalButtonColors(
+                                            containerColor = if (added) MaterialTheme.colorScheme.tertiaryContainer
+                                            else MaterialTheme.colorScheme.primaryContainer,
+                                            contentColor = if (added) MaterialTheme.colorScheme.onTertiaryContainer
+                                            else MaterialTheme.colorScheme.onPrimaryContainer
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                                        onClick = {
+                                            importingKey = itemKey
+                                            scope.launch {
+                                                try {
+                                                    val loaded = withContext(Dispatchers.IO) {
+                                                        SquigCatalogRepository.loadTarget(context, selectedSource, entry)
+                                                    }
+                                                    onTargetImported(loaded)
+                                                    addedKeys = addedKeys + itemKey
+                                                    downloadedKeys = downloadedKeys + itemKey
+                                                    addedCount += 1
+                                                    stats = withContext(Dispatchers.IO) { SquigLocalRepository.stats(context) }
+                                                } catch (e: Exception) {
+                                                    error = e.message ?: "Could not load this target."
+                                                } finally {
+                                                    importingKey = null
+                                                }
+                                            }
+                                        }
+                                    ) {
+                                        Text(
+                                            when {
+                                                importingKey == itemKey -> "…"
+                                                added -> "Added ✓"
+                                                else -> "+ Add"
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (filteredTargets.isEmpty() && !loading) {
+                            item {
+                                Text(
+                                    text = "No target manifest discovered for this source. Use Import file in the top bar for a local target TXT/CSV.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(12.dp)
+                                )
+                            }
                         }
                     }
                 }

@@ -5,29 +5,42 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDropDown
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -41,36 +54,46 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.ln
+import kotlin.math.roundToInt
 
-private val MeasurementPalette = listOf(
-    Color(0xFF63A8FF),
-    Color(0xFF61C7AB),
-    Color(0xFFD88CFF),
-    Color(0xFFE58A91)
+private data class SmoothingPreset(val label: String, val amount: Float)
+
+private val SmoothingPresets = listOf(
+    SmoothingPreset("Off", 0f),
+    SmoothingPreset("1/24 oct", 0.004f),
+    SmoothingPreset("1/12 oct", 0.094f),
+    SmoothingPreset("1/6 oct", 0.275f),
+    SmoothingPreset("1/3 oct", 0.638f)
 )
-private val TargetColor = Color(0xFFFFB45C)
+
+private fun nearestSmoothingPreset(amount: Float): SmoothingPreset =
+    SmoothingPresets.minByOrNull { abs(it.amount - amount) } ?: SmoothingPresets[2]
 
 @Composable
 fun GraphScreen(
     curves: List<ResponseCurve>,
-    status: String,
     smoothing: Float,
     onSmoothingChange: (Float) -> Unit,
     normalized: Boolean,
     onNormalizedChange: (Boolean) -> Unit,
-    onImport: (Boolean) -> Unit,
     onCurveChange: (ResponseCurve) -> Unit,
-    onDelete: (String) -> Unit,
-    onFabCollapseChange: (Boolean) -> Unit = {},
-    onBrowseCatalog: () -> Unit = {}
+    onDelete: (ResponseCurve) -> Unit,
+    onAddCurve: () -> Unit,
+    onFabCollapseChange: (Boolean) -> Unit = {}
 ) {
     val scrollState = rememberScrollState()
     val thresholdPx = with(LocalDensity.current) { MotionTokens.FabCollapseScrollThreshold.toPx() }
@@ -78,150 +101,162 @@ fun GraphScreen(
         onFabCollapseChange(scrollState.value > thresholdPx)
     }
 
+    val curvePalette = LocalCurvePalette.current
+    var smoothingMenuOpen by remember { mutableStateOf(false) }
+    val activeSmoothing = remember(smoothing) { nearestSmoothingPreset(smoothing) }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(scrollState)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("Frequency response", style = MaterialTheme.typography.headlineSmall)
-            Text(
-                "Compare measurements against targets on a logarithmic 20 Hz–20 kHz axis.",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodyMedium
-            )
-        }
+        // Hero chart immediately at the top of the screen
+        ResponseChart(
+            curves = curves.filter { it.visible },
+            smoothing = smoothing,
+            normalized = normalized,
+            chartHeight = 236.dp
+        )
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            Button(onClick = { onImport(false) }, modifier = Modifier.weight(1f)) {
-                Text("Import measurement")
-            }
-            OutlinedButton(onClick = { onImport(true) }, modifier = Modifier.weight(1f)) {
-                Text("Import target")
-            }
-        }
-        OutlinedButton(
-            onClick = onBrowseCatalog,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("Browse online measurement catalogue")
-        }
-
-        Card {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                ResponseChart(
-                    curves = curves.filter { it.visible },
-                    smoothing = smoothing,
-                    normalized = normalized
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("500 Hz normalisation", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                    Switch(checked = normalized, onCheckedChange = onNormalizedChange)
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Smoothing", style = MaterialTheme.typography.labelMedium)
-                    Text(
-                        String.format(Locale.US, "1/%.0f oct", 1.0 / CurveMath.sigmaOctaves(smoothing)),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Slider(value = smoothing, onValueChange = onSmoothingChange, valueRange = 0f..1f)
-            }
-        }
-
-        if (status.isNotBlank()) {
-            Card {
-                Text(status, Modifier.padding(14.dp), style = MaterialTheme.typography.bodySmall)
-            }
-        }
-
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("Curves (${curves.size})", style = MaterialTheme.typography.titleLarge)
-            if (curves.isNotEmpty()) {
-                val allVisible = curves.all { it.visible }
-                OutlinedButton(
-                    onClick = {
-                        val next = !allVisible
-                        curves.forEach { onCurveChange(it.copy(visible = next)) }
-                    },
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                ) {
-                    Text(if (allVisible) "Hide all" else "Show all", style = MaterialTheme.typography.labelMedium)
-                }
-            }
-        }
-
-        if (curves.isEmpty()) {
-            Text("No curves yet. Import a measurement or generate a target.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        } else {
-            var mIdx = 0
-            curves.forEach { curve ->
-                val color = if (curve.kind == CurveKind.TARGET) TargetColor else MeasurementPalette[mIdx++ % MeasurementPalette.size]
-                CurveListRow(curve, color, onCurveChange, onDelete)
-            }
-        }
-    }
-}
-
-@Composable
-fun LibraryScreen(
-    curves: List<ResponseCurve>,
-    onImport: (Boolean) -> Unit,
-    onCurveChange: (ResponseCurve) -> Unit,
-    onDelete: (String) -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
+        // Compact M3 Expressive control pills
         Row(
-            Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FilterChip(
+                selected = normalized,
+                onClick = { onNormalizedChange(!normalized) },
+                shape = CircleShape,
+                leadingIcon = if (normalized) {
+                    { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                } else null,
+                label = { Text("500 Hz norm") },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+            )
+
+            Box {
+                Surface(
+                    onClick = { smoothingMenuOpen = true },
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Smooth: ${activeSmoothing.label}",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowDropDown,
+                            contentDescription = "Choose smoothing",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                DropdownMenu(
+                    expanded = smoothingMenuOpen,
+                    onDismissRequest = { smoothingMenuOpen = false }
+                ) {
+                    SmoothingPresets.forEach { preset ->
+                        DropdownMenuItem(
+                            text = { Text(preset.label) },
+                            trailingIcon = if (preset == activeSmoothing) {
+                                { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp)) }
+                            } else null,
+                            onClick = {
+                                smoothingMenuOpen = false
+                                onSmoothingChange(preset.amount)
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        // Active curves section header
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Curve library (${curves.size})", style = MaterialTheme.typography.headlineSmall)
+            Text(
+                text = "Active curves (${curves.size})",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
             if (curves.isNotEmpty()) {
                 val allVisible = curves.all { it.visible }
-                OutlinedButton(
+                TextButton(
                     onClick = {
                         val next = !allVisible
                         curves.forEach { onCurveChange(it.copy(visible = next)) }
                     },
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                 ) {
                     Text(if (allVisible) "Hide all" else "Show all")
                 }
             }
         }
-        Text(
-            "Imported files and generated targets stored locally on this device.",
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.bodyMedium
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            Button(onClick = { onImport(false) }, modifier = Modifier.weight(1f)) {
-                Text("Add measurement")
-            }
-            OutlinedButton(onClick = { onImport(true) }, modifier = Modifier.weight(1f)) {
-                Text("Add target")
-            }
-        }
+
         if (curves.isEmpty()) {
-            Text("Your local library is empty.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "No curves in your graph yet",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Browse 19 online measurement databases or import a local TXT/CSV file.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FilledTonalButton(onClick = onAddCurve) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Add your first curve")
+                    }
+                }
+            }
         } else {
-            var mIdx = 0
-            curves.forEach { curve ->
-                val color = if (curve.kind == CurveKind.TARGET) TargetColor else MeasurementPalette[mIdx++ % MeasurementPalette.size]
-                CurveListRow(curve, color, onCurveChange, onDelete)
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                curves.forEachIndexed { index, curve ->
+                    val accent = curvePalette.colorFor(curve)
+                    CurveListRow(
+                        curve = curve,
+                        accentColor = accent,
+                        shape = groupedItemShape(index, curves.size),
+                        onCurveChange = onCurveChange,
+                        onDelete = { onDelete(curve) }
+                    )
+                }
             }
         }
+
+        // Clear space for floating bottom dock
+        Spacer(Modifier.height(92.dp))
     }
 }
 
@@ -229,210 +264,450 @@ fun LibraryScreen(
 private fun CurveListRow(
     curve: ResponseCurve,
     accentColor: Color,
+    shape: androidx.compose.ui.graphics.Shape,
     onCurveChange: (ResponseCurve) -> Unit,
-    onDelete: (String) -> Unit
+    onDelete: () -> Unit
 ) {
-    Card {
+    var menuOpen by remember { mutableStateOf(false) }
+
+    Surface(
+        shape = shape,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth()
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .padding(start = 6.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Checkbox(checked = curve.visible, onCheckedChange = { onCurveChange(curve.copy(visible = it)) })
-            Canvas(Modifier.size(10.dp)) { drawCircle(accentColor) }
+            Checkbox(
+                checked = curve.visible,
+                onCheckedChange = { onCurveChange(curve.copy(visible = it)) }
+            )
+            Canvas(Modifier.size(10.dp)) {
+                if (curve.kind == CurveKind.TARGET) {
+                    drawCircle(
+                        color = accentColor,
+                        style = Stroke(width = 2.4.dp.toPx())
+                    )
+                } else {
+                    drawCircle(accentColor)
+                }
+            }
             Column(
-                Modifier
+                modifier = Modifier
                     .weight(1f)
-                    .padding(horizontal = 10.dp),
+                    .padding(horizontal = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Text(curve.name, style = MaterialTheme.typography.titleSmall)
                 Text(
-                    (if (curve.kind == CurveKind.TARGET) "Target" else "Measurement") +
-                        " · " + curve.source + if (curve.synthetic) " · SYNTHETIC DEMO" else "",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    text = curve.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val subtitle = buildString {
+                    append(if (curve.kind == CurveKind.TARGET) "Target" else "Measurement")
+                    append(" · ")
+                    append(curve.source)
+                    if (curve.synthetic) append(" · Demo")
+                }
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-            OutlinedButton(onClick = { onDelete(curve.id) }) { Text("Remove") }
+            Box {
+                IconButton(onClick = { menuOpen = true }) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = "Curve options for ${curve.name}",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(if (curve.visible) "Hide curve" else "Show curve") },
+                        onClick = {
+                            menuOpen = false
+                            onCurveChange(curve.copy(visible = !curve.visible))
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Remove", color = MaterialTheme.colorScheme.error) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                        },
+                        onClick = {
+                            menuOpen = false
+                            onDelete()
+                        }
+                    )
+                }
+            }
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ResponseChart(
     curves: List<ResponseCurve>,
     smoothing: Float,
-    normalized: Boolean
+    normalized: Boolean,
+    chartHeight: Dp = 220.dp,
+    headerLabel: String? = null,
+    badgeLabel: String? = null,
+    badgeIsTertiary: Boolean = false,
+    onBadgeClick: (() -> Unit)? = null,
+    postEqPoints: List<ResponsePoint>? = null,
+    interactive: Boolean = true
 ) {
-    val grid = MaterialTheme.colorScheme.outlineVariant
     val colors = MaterialTheme.colorScheme
+    val curvePalette = LocalCurvePalette.current
     var inspectFreqHz by remember { mutableStateOf<Double?>(null) }
 
-    val processedCurves = remember(curves, smoothing, normalized) {
-        var mIdx = 0
+    val processedCurves = remember(curves, smoothing, normalized, curvePalette) {
         curves.map { curve ->
             val raw = if (normalized) CurveMath.normalizeAt(curve.points) else curve.points
             val smoothed = CurveMath.smooth(raw, smoothing)
-            val color = if (curve.kind == CurveKind.TARGET) TargetColor
-            else MeasurementPalette[mIdx++ % MeasurementPalette.size]
-            Triple(curve, smoothed, color)
+            Triple(curve, smoothed, curvePalette.colorFor(curve))
         }
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        inspectFreqHz?.let { f ->
-            val fLabel = if (f >= 1000.0) String.format(Locale.US, "%.2f kHz", f / 1000.0) else String.format(Locale.US, "%.0f Hz", f)
-            val readouts = processedCurves.joinToString("  ·  ") { (c, pts, _) ->
-                val db = CurveMath.interpolate(pts, f)
-                "${c.name.take(12)}: ${String.format(Locale.US, "%+.1f dB", db)}"
-            }
-            Text(
-                text = "$fLabel  |  $readouts",
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.primary
-            )
+    val processedPostEq = remember(postEqPoints, smoothing, normalized) {
+        postEqPoints?.let { pts ->
+            val raw = if (normalized) CurveMath.normalizeAt(pts) else pts
+            CurveMath.smooth(raw, smoothing)
         }
+    }
 
-        Row(Modifier.fillMaxWidth().height(244.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(
-                Modifier
-                    .width(34.dp)
-                    .fillMaxHeight()
-                    .padding(vertical = 4.dp),
-                verticalArrangement = Arrangement.SpaceBetween
-            ) {
-                listOf("+20", "+10", "0", "−10", "−20").forEach {
-                    Text(it, fontSize = 10.sp, color = colors.onSurfaceVariant)
+    // Auto-center Y-axis when normalization is disabled so raw SPL curves (~70-100 dB) never clip
+    val centerDb = remember(processedCurves, normalized) {
+        if (normalized || processedCurves.isEmpty()) {
+            0.0
+        } else {
+            val midSamples = processedCurves.map { (_, pts, _) -> CurveMath.interpolate(pts, 500.0) }
+            (midSamples.average() / 5.0).roundToInt() * 5.0
+        }
+    }
+    val minDb = centerDb - 15.0
+    val maxDb = centerDb + 15.0
+
+    val accessibilitySummary = remember(processedCurves, inspectFreqHz, normalized) {
+        if (processedCurves.isEmpty()) {
+            "Frequency response chart. No visible curves."
+        } else {
+            val names = processedCurves.joinToString(", ") { it.first.name }
+            val cursor = inspectFreqHz?.let { f ->
+                val fLabel = if (f >= 1000.0) String.format(Locale.US, "%.2f kilohertz", f / 1000.0)
+                else String.format(Locale.US, "%.0f hertz", f)
+                " Inspecting at $fLabel."
+            } ?: ""
+            "Frequency response chart showing $names from 20 hertz to 20 kilohertz.${cursor}"
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = colors.surfaceContainerLow,
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics { contentDescription = accessibilitySummary }
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Top readout / badge bar
+            val activeReadout = inspectFreqHz?.let { f ->
+                val fLabel = if (f >= 1000.0) String.format(Locale.US, "%.2f kHz", f / 1000.0)
+                else String.format(Locale.US, "%.0f Hz", f)
+                val vals = processedCurves.take(2).joinToString(" · ") { (c, pts, _) ->
+                    val db = CurveMath.interpolate(pts, f)
+                    "${c.name.substringBefore(" ·").take(14)} ${String.format(Locale.US, "%+.1f", db)}"
+                }
+                "$fLabel · $vals dB"
+            } ?: headerLabel
+
+            if (activeReadout != null || badgeLabel != null || inspectFreqHz != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = activeReadout ?: "Tap or drag graph to inspect",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (inspectFreqHz != null) colors.primary else colors.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp)
+                    )
+                    if (inspectFreqHz != null) {
+                        Surface(
+                            onClick = { inspectFreqHz = null },
+                            shape = CircleShape,
+                            color = colors.primaryContainer
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "Clear",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.onPrimaryContainer
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Clear cursor",
+                                    tint = colors.onPrimaryContainer,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                        }
+                    } else if (badgeLabel != null) {
+                        val bg = if (badgeIsTertiary) colors.tertiaryContainer else colors.primaryContainer
+                        val fg = if (badgeIsTertiary) colors.onTertiaryContainer else colors.onPrimaryContainer
+                        if (onBadgeClick != null) {
+                            Surface(onClick = onBadgeClick, shape = CircleShape, color = bg) {
+                                Text(
+                                    text = badgeLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = fg,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        } else {
+                            Surface(shape = CircleShape, color = bg) {
+                                Text(
+                                    text = badgeLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = fg,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             }
-            Canvas(
-                Modifier
+
+            // Plot row: Y-axis ticks + Canvas
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(chartHeight),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(
+                    modifier = Modifier
+                        .width(34.dp)
+                        .fillMaxHeight()
+                        .padding(vertical = 4.dp),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                    horizontalAlignment = Alignment.End
+                ) {
+                    val yLabels = listOf(maxDb, centerDb, minDb).map { v ->
+                        if (normalized) {
+                            when {
+                                v > 0.0 -> "+${v.toInt()}"
+                                v < 0.0 -> "−${abs(v.toInt())}"
+                                else -> "0"
+                            }
+                        } else {
+                            "${v.toInt()}"
+                        }
+                    }
+                    yLabels.forEach { label ->
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.onSurfaceVariant,
+                            modifier = Modifier.padding(end = 6.dp)
+                        )
+                    }
+                }
+
+                val canvasModifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .pointerInput(Unit) {
-                        fun updateInspect(offsetX: Float) {
-                            val left = 1.dp.toPx()
-                            val right = size.width - 2.dp.toPx()
-                            val width = (right - left).coerceAtLeast(1f)
-                            val frac = ((offsetX - left) / width).coerceIn(0f, 1f)
-                            inspectFreqHz = 20.0 * exp(frac * ln(20000.0 / 20.0))
-                        }
-                        detectTapGestures(
-                            onTap = { offset -> updateInspect(offset.x) },
-                            onDoubleTap = { inspectFreqHz = null }
-                        )
-                    }
-                    .pointerInput(Unit) {
-                        detectDragGestures(
-                            onDrag = { change, _ ->
-                                change.consume()
-                                val left = 1.dp.toPx()
-                                val right = size.width - 2.dp.toPx()
-                                val width = (right - left).coerceAtLeast(1f)
-                                val frac = ((change.position.x - left) / width).coerceIn(0f, 1f)
-                                inspectFreqHz = 20.0 * exp(frac * ln(20000.0 / 20.0))
+                    .let { base ->
+                        if (!interactive) base else base
+                            .pointerInput(Unit) {
+                                fun updateInspect(offsetX: Float) {
+                                    val w = size.width.toFloat().coerceAtLeast(1f)
+                                    val frac = (offsetX / w).coerceIn(0f, 1f)
+                                    inspectFreqHz = 20.0 * exp(frac * ln(20000.0 / 20.0))
+                                }
+                                detectTapGestures(
+                                    onTap = { updateInspect(it.x) },
+                                    onDoubleTap = { inspectFreqHz = null }
+                                )
                             }
+                            .pointerInput(Unit) {
+                                detectDragGestures(
+                                    onDrag = { change, _ ->
+                                        change.consume()
+                                        val w = size.width.toFloat().coerceAtLeast(1f)
+                                        val frac = (change.position.x / w).coerceIn(0f, 1f)
+                                        inspectFreqHz = 20.0 * exp(frac * ln(20000.0 / 20.0))
+                                    }
+                                )
+                            }
+                    }
+
+                Canvas(modifier = canvasModifier) {
+                    val left = 2.dp.toPx()
+                    val right = size.width - 2.dp.toPx()
+                    val top = 6.dp.toPx()
+                    val bottom = size.height - 6.dp.toPx()
+                    val width = (right - left).coerceAtLeast(1f)
+                    val height = (bottom - top).coerceAtLeast(1f)
+
+                    val xOf = { freq: Double ->
+                        left + ((ln(freq.coerceIn(20.0, 20000.0)) - ln(20.0)) / (ln(20000.0) - ln(20.0))).toFloat() * width
+                    }
+                    val yOf = { db: Double ->
+                        bottom - (((db.coerceIn(minDb, maxDb) - minDb) / (maxDb - minDb)).toFloat() * height)
+                    }
+
+                    // Horizontal gridlines
+                    val gridSteps = listOf(maxDb, centerDb + 7.5, centerDb, centerDb - 7.5, minDb)
+                    gridSteps.forEach { dbLevel ->
+                        val isCenter = abs(dbLevel - centerDb) < 0.01
+                        drawLine(
+                            color = colors.outlineVariant.copy(alpha = if (isCenter) 0.95f else 0.55f),
+                            start = Offset(left, yOf(dbLevel)),
+                            end = Offset(right, yOf(dbLevel)),
+                            strokeWidth = if (isCenter) 1.3.dp.toPx() else 0.8.dp.toPx()
                         )
                     }
-            ) {
-                val left = 1.dp.toPx()
-                val right = size.width - 2.dp.toPx()
-                val top = 5.dp.toPx()
-                val bottom = size.height - 5.dp.toPx()
-                val width = right - left
-                val height = bottom - top
-                val frequencies = listOf(20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0, 20000.0)
-                val x = { frequency: Double ->
-                    left + ((ln(frequency) - ln(20.0)) / (ln(20000.0) - ln(20.0))).toFloat() * width
-                }
-                val y = { db: Double ->
-                    bottom - (((db.coerceIn(-20.0, 20.0) + 20.0) / 40.0).toFloat() * height)
-                }
 
-                for (tick in -20..20 step 10) {
-                    drawLine(
-                        color = if (tick == 0) grid.copy(alpha = 0.9f) else grid,
-                        start = Offset(left, y(tick.toDouble())),
-                        end = Offset(right, y(tick.toDouble())),
-                        strokeWidth = if (tick == 0) 1.3.dp.toPx() else 0.9.dp.toPx()
-                    )
-                }
-                frequencies.forEach { frequency ->
-                    drawLine(
-                        color = grid.copy(alpha = 0.55f),
-                        start = Offset(x(frequency), top),
-                        end = Offset(x(frequency), bottom),
-                        strokeWidth = 0.7.dp.toPx()
-                    )
-                }
-
-                if (normalized) {
-                    drawCircle(
-                        color = colors.primary.copy(alpha = 0.75f),
-                        radius = 3.5.dp.toPx(),
-                        center = Offset(x(500.0), y(0.0))
-                    )
-                }
-
-                processedCurves.forEach { (_, points, color) ->
-                    if (points.size >= 2) {
-                        val path = Path()
-                        points.forEachIndexed { pointIndex, point ->
-                            val px = x(point.frequencyHz)
-                            val py = y(point.db)
-                            if (pointIndex == 0) path.moveTo(px, py) else path.lineTo(px, py)
-                        }
-                        drawPath(
-                            path = path,
-                            color = color,
-                            style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round)
+                    // Logarithmic vertical gridlines matching the X-axis labels exactly
+                    val gridFreqs = listOf(20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0, 20000.0)
+                    gridFreqs.forEach { f ->
+                        drawLine(
+                            color = colors.outlineVariant.copy(alpha = 0.55f),
+                            start = Offset(xOf(f), top),
+                            end = Offset(xOf(f), bottom),
+                            strokeWidth = 0.8.dp.toPx()
                         )
                     }
-                }
 
-                inspectFreqHz?.let { f ->
-                    val ix = x(f)
-                    drawLine(
-                        color = colors.primary,
-                        start = Offset(ix, top),
-                        end = Offset(ix, bottom),
-                        strokeWidth = 1.2.dp.toPx(),
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f))
-                    )
-                }
-            }
-        }
-
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(start = 36.dp),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            listOf("20", "50", "100", "500", "1k", "5k", "10k", "20k").forEach {
-                Text(it, fontSize = 9.sp, color = colors.onSurfaceVariant)
-            }
-        }
-
-        if (processedCurves.isEmpty()) {
-            Box(Modifier.fillMaxWidth().height(36.dp), contentAlignment = Alignment.Center) {
-                Text("Import curves to draw a response.", color = colors.onSurfaceVariant)
-            }
-        } else {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                processedCurves.forEach { (curve, _, markerColor) ->
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Box(Modifier.width(9.dp).height(9.dp), contentAlignment = Alignment.Center) {
-                            Canvas(Modifier.fillMaxSize()) { drawCircle(markerColor) }
-                        }
-                        Text(curve.name.take(22), fontSize = 10.sp, color = colors.onSurfaceVariant)
+                    if (normalized) {
+                        drawCircle(
+                            color = colors.primary.copy(alpha = 0.65f),
+                            radius = 3.dp.toPx(),
+                            center = Offset(xOf(500.0), yOf(0.0))
+                        )
                     }
+
+                    // Draw measurements & targets (targets dashed for colorblind clarity)
+                    val targetDash = PathEffect.dashPathEffect(floatArrayOf(14f, 9f), 0f)
+                    processedCurves.forEach { (curve, points, color) ->
+                        if (points.size >= 2) {
+                            val path = Path()
+                            points.forEachIndexed { idx, pt ->
+                                val px = xOf(pt.frequencyHz)
+                                val py = yOf(pt.db)
+                                if (idx == 0) path.moveTo(px, py) else path.lineTo(px, py)
+                            }
+                            drawPath(
+                                path = path,
+                                color = color,
+                                style = Stroke(
+                                    width = if (curve.kind == CurveKind.TARGET) 2.1.dp.toPx() else 2.5.dp.toPx(),
+                                    cap = StrokeCap.Round,
+                                    join = StrokeJoin.Round,
+                                    pathEffect = if (curve.kind == CurveKind.TARGET) targetDash else null
+                                )
+                            )
+                        }
+                    }
+
+                    // Optional Predicted Post-EQ curve overlay
+                    processedPostEq?.let { pts ->
+                        if (pts.size >= 2) {
+                            val path = Path()
+                            pts.forEachIndexed { idx, pt ->
+                                val px = xOf(pt.frequencyHz)
+                                val py = yOf(pt.db)
+                                if (idx == 0) path.moveTo(px, py) else path.lineTo(px, py)
+                            }
+                            drawPath(
+                                path = path,
+                                color = curvePalette.postEq,
+                                style = Stroke(
+                                    width = 2.4.dp.toPx(),
+                                    cap = StrokeCap.Round,
+                                    join = StrokeJoin.Round
+                                )
+                            )
+                        }
+                    }
+
+                    // Active frequency cursor
+                    inspectFreqHz?.let { f ->
+                        val ix = xOf(f)
+                        drawLine(
+                            color = colors.primary,
+                            start = Offset(ix, top),
+                            end = Offset(ix, bottom),
+                            strokeWidth = 1.4.dp.toPx()
+                        )
+                        processedCurves.firstOrNull()?.let { (_, pts, _) ->
+                            val iy = yOf(CurveMath.interpolate(pts, f))
+                            drawCircle(colors.primaryContainer, radius = 6.dp.toPx(), center = Offset(ix, iy))
+                            drawCircle(colors.primary, radius = 3.5.dp.toPx(), center = Offset(ix, iy))
+                        }
+                    }
+                }
+            }
+
+            // True logarithmically positioned X-axis labels (aligned 1:1 with vertical gridlines)
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 34.dp)
+                    .height(16.dp)
+            ) {
+                val widthPx = with(LocalDensity.current) { maxWidth.toPx() }
+                val tickMarks = listOf(
+                    20.0 to "20",
+                    100.0 to "100",
+                    500.0 to "500",
+                    1000.0 to "1k",
+                    5000.0 to "5k",
+                    20000.0 to "20k"
+                )
+                tickMarks.forEach { (freq, label) ->
+                    val frac = ((ln(freq) - ln(20.0)) / (ln(20000.0) - ln(20.0))).toFloat()
+                    val xOffset = when (freq) {
+                        20.0 -> 0
+                        20000.0 -> (widthPx - with(LocalDensity.current) { 24.dp.toPx() }).roundToInt().coerceAtLeast(0)
+                        else -> (frac * widthPx - with(LocalDensity.current) { 12.dp.toPx() }).roundToInt().coerceAtLeast(0)
+                    }
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.onSurfaceVariant,
+                        modifier = Modifier.offset { IntOffset(xOffset, 0) }
+                    )
                 }
             }
         }

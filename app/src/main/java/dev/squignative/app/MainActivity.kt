@@ -10,25 +10,31 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Equalizer
-import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.ShowChart
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material3.CenterAlignedTopAppBar
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -38,9 +44,11 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -67,17 +75,16 @@ class MainActivity : ComponentActivity() {
         intent.dataString ?: intent.getStringExtra(Intent.EXTRA_TEXT)
 }
 
-private enum class PrimaryTab(val title: String) {
-    GRAPH("Graph"),
-    TARGET("Target"),
-    EQ("EQ")
+private enum class PrimaryTab(val title: String, val topBarTitle: String) {
+    GRAPH("Graph", "Squig Native"),
+    TARGET("Target", "Target"),
+    EQ("EQ", "EQ Studio")
 }
 
-private enum class ActiveSheet {
+private enum class OverlayRoute {
     NONE,
-    LIBRARY,
-    SETTINGS,
-    CATALOG
+    ADD_CURVE,
+    SETTINGS
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -86,6 +93,7 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val systemDark = isSystemInDarkTheme()
+    val snackbarHostState = remember { SnackbarHostState() }
 
     var settings by remember { mutableStateOf(CurveStore.loadSettings(context)) }
     val darkTheme = remember(settings.themeMode, systemDark) {
@@ -107,14 +115,24 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
         curvesLoaded = true
     }
 
-    var tabIndex by remember { mutableIntStateOf(0) }
-    var activeSheet by remember { mutableStateOf(ActiveSheet.NONE) }
-    var status by remember { mutableStateOf("Example curves are synthetic. Import measurements to analyse real IEMs.") }
-    var importAsTarget by remember { mutableStateOf(false) }
+    var tabIndex by rememberSaveable { mutableIntStateOf(0) }
+    var overlayRoute by rememberSaveable { mutableStateOf(OverlayRoute.NONE) }
+    var importAsTarget by rememberSaveable { mutableStateOf(false) }
     var isFabCollapsed by remember { mutableStateOf(false) }
 
+    // Hoisted EQ selections so switching tabs preserves state
+    var selectedEqMeasurementId by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedEqTargetId by rememberSaveable { mutableStateOf<String?>(null) }
+
     var saveTargetTrigger by remember { mutableIntStateOf(0) }
-    var exportEqTrigger by remember { mutableIntStateOf(0) }
+    var copyEqTrigger by remember { mutableIntStateOf(0) }
+
+    fun showMessage(message: String) {
+        scope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(message = message, duration = SnackbarDuration.Short)
+        }
+    }
 
     fun updateSettings(newSettings: AppSettings) {
         settings = newSettings
@@ -141,9 +159,24 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
         }
     }
 
-    fun deleteCurve(id: String) {
-        curves.removeAll { it.id == id }
+    fun deleteCurveWithUndo(curve: ResponseCurve) {
+        val removedIndex = curves.indexOfFirst { it.id == curve.id }
+        if (removedIndex < 0) return
+        curves.removeAt(removedIndex)
         persistCurves()
+        scope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            val res = snackbarHostState.showSnackbar(
+                message = "Removed ${curve.name}",
+                actionLabel = "Undo",
+                duration = SnackbarDuration.Short
+            )
+            if (res == SnackbarResult.ActionPerformed) {
+                val restoreAt = removedIndex.coerceIn(0, curves.size)
+                curves.add(restoreAt, curve)
+                persistCurves()
+            }
+        }
     }
 
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -156,7 +189,7 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
                     }
                     val points = ResponseParser.parse(body)
                     if (points.size < 2) {
-                        status = "No valid frequency / dB pairs found. Expected two columns: frequency Hz, level dB."
+                        showMessage("No valid frequency/dB pairs found.")
                     } else {
                         val title = uri.lastPathSegment
                             ?.substringAfterLast('/')
@@ -171,10 +204,12 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
                                 source = "Local file import"
                             )
                         )
-                        status = "Imported $title (${points.size} points)."
+                        overlayRoute = OverlayRoute.NONE
+                        tabIndex = 0
+                        showMessage("Imported $title (${points.size} points).")
                     }
                 } catch (e: Exception) {
-                    status = "Import failed: ${e.message ?: "unknown error"}"
+                    showMessage("Import failed: ${e.message ?: "unknown error"}")
                 }
             }
         }
@@ -187,22 +222,23 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
 
     LaunchedEffect(pendingShare) {
         val link = pendingShare ?: return@LaunchedEffect
-        status = "Resolving shared Squiglink curves…"
+        showMessage("Resolving shared Squiglink curves…")
         try {
             val imported = withContext(Dispatchers.IO) { SquigShareImporter.load(link) }
             imported.forEach(::addCurve)
-            status = "Imported ${imported.size} curve(s) from the shared link."
             tabIndex = 0
+            overlayRoute = OverlayRoute.NONE
+            showMessage("Imported ${imported.size} curve(s) from shared link.")
         } catch (e: Exception) {
-            status = "Share import failed: ${e.message ?: "unknown error"}"
+            showMessage("Share import failed: ${e.message ?: "unknown error"}")
         } finally {
             onShareConsumed()
         }
     }
 
-    BackHandler(enabled = activeSheet != ActiveSheet.NONE || tabIndex != 0) {
-        if (activeSheet != ActiveSheet.NONE) {
-            activeSheet = ActiveSheet.NONE
+    BackHandler(enabled = overlayRoute != OverlayRoute.NONE || tabIndex != 0) {
+        if (overlayRoute != OverlayRoute.NONE) {
+            overlayRoute = OverlayRoute.NONE
         } else {
             tabIndex = 0
         }
@@ -210,137 +246,159 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
 
     val currentTab = PrimaryTab.entries[tabIndex]
     val (fabLabel, fabIcon, fabAction) = when (currentTab) {
-        PrimaryTab.GRAPH -> Triple("Import", Icons.Outlined.Add) { requestImport(false) }
-        PrimaryTab.TARGET -> Triple("Save", Icons.Outlined.Check) { saveTargetTrigger += 1 }
-        PrimaryTab.EQ -> Triple("Export", Icons.Outlined.Share) { exportEqTrigger += 1 }
+        PrimaryTab.GRAPH -> Triple("Add curve", Icons.Rounded.Add) { overlayRoute = OverlayRoute.ADD_CURVE }
+        PrimaryTab.TARGET -> Triple("Save target", Icons.Rounded.Check) { saveTargetTrigger += 1 }
+        PrimaryTab.EQ -> Triple("Copy PEQ", Icons.Rounded.ContentCopy) { copyEqTrigger += 1 }
     }
 
     ExpressiveNativeTheme(darkTheme = darkTheme, dynamicColor = settings.dynamicColor) {
-        Scaffold(
-            modifier = Modifier.fillMaxSize(),
-            topBar = {
-                CenterAlignedTopAppBar(
-                    title = { Text("Squig Native", style = MaterialTheme.typography.titleLarge) },
-                    actions = {
-                        IconButton(onClick = { activeSheet = ActiveSheet.LIBRARY }) {
-                            Icon(Icons.Filled.FolderOpen, contentDescription = "Curve library")
-                        }
-                        IconButton(onClick = { activeSheet = ActiveSheet.SETTINGS }) {
-                            Icon(Icons.Filled.Settings, contentDescription = "Settings")
+        when (overlayRoute) {
+            OverlayRoute.ADD_CURVE -> {
+                SquigCatalogScreen(
+                    onImported = { imported ->
+                        imported.forEach(::addCurve)
+                        scope.launch {
+                            repositoryStats = withContext(Dispatchers.IO) { SquigLocalRepository.stats(context) }
                         }
                     },
-                    colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.background
-                    )
-                )
-            },
-            bottomBar = {
-                FloatingMorphingNavigationDock(
-                    destinations = listOf(
-                        MorphNavDestination("graph", "Graph", Icons.Filled.ShowChart),
-                        MorphNavDestination("target", "Target", Icons.Filled.Tune),
-                        MorphNavDestination("eq", "EQ", Icons.Filled.Equalizer)
-                    ),
-                    selectedIndex = tabIndex,
-                    onSelectIndex = {
-                        tabIndex = it
-                        isFabCollapsed = false
-                    },
-                    isFabCollapsed = isFabCollapsed,
-                    fabLabel = fabLabel,
-                    fabIcon = fabIcon,
-                    onFabClick = fabAction
-                )
-            },
-            containerColor = MaterialTheme.colorScheme.background
-        ) { padding ->
-            Box(Modifier.fillMaxSize().padding(padding)) {
-                when (currentTab) {
-                    PrimaryTab.GRAPH -> GraphScreen(
-                        curves = curves.toList(),
-                        status = status,
-                        smoothing = settings.smoothing,
-                        onSmoothingChange = { updateSettings(settings.copy(smoothing = it)) },
-                        normalized = settings.normalized,
-                        onNormalizedChange = { updateSettings(settings.copy(normalized = it)) },
-                        onImport = requestImport,
-                        onCurveChange = ::updateCurve,
-                        onDelete = ::deleteCurve,
-                        onFabCollapseChange = { isFabCollapsed = it },
-                        onBrowseCatalog = { activeSheet = ActiveSheet.CATALOG }
-                    )
-                    PrimaryTab.TARGET -> TargetScreen(
-                        externalSaveTrigger = saveTargetTrigger,
-                        onSaveTarget = {
-                            addCurve(it)
-                            status = "Generated and saved target: ${it.name}"
-                            tabIndex = 0
+                    onTargetImported = { imported ->
+                        addCurve(imported)
+                        scope.launch {
+                            repositoryStats = withContext(Dispatchers.IO) { SquigLocalRepository.stats(context) }
                         }
-                    )
-                    PrimaryTab.EQ -> EqScreen(
-                        curves = curves.toList(),
-                        externalExportTrigger = exportEqTrigger
-                    )
-                }
+                    },
+                    onImportLocal = requestImport,
+                    onClose = {
+                        overlayRoute = OverlayRoute.NONE
+                        tabIndex = 0
+                    }
+                )
             }
-
-            if (activeSheet != ActiveSheet.NONE) {
-                ModalBottomSheet(
-                    onDismissRequest = { activeSheet = ActiveSheet.NONE },
-                    containerColor = MaterialTheme.colorScheme.surface
-                ) {
-                    when (activeSheet) {
-                        ActiveSheet.LIBRARY -> LibraryScreen(
-                            curves = curves.toList(),
-                            onImport = requestImport,
-                            onCurveChange = ::updateCurve,
-                            onDelete = ::deleteCurve
-                        )
-                        ActiveSheet.CATALOG -> SquigCatalogScreen(
-                            onImported = { imported ->
-                                imported.forEach(::addCurve)
-                                status = "Added ${imported.size} measurement curve(s) from the online catalogue."
-                                scope.launch {
-                                    repositoryStats = withContext(Dispatchers.IO) { SquigLocalRepository.stats(context) }
-                                }
-                                activeSheet = ActiveSheet.NONE
-                                tabIndex = 0
+            OverlayRoute.SETTINGS -> {
+                SettingsScreen(
+                    themeMode = settings.themeMode,
+                    onThemeModeChange = { updateSettings(settings.copy(themeMode = it)) },
+                    dynamicColor = settings.dynamicColor,
+                    onDynamicColorChange = { updateSettings(settings.copy(dynamicColor = it)) },
+                    repositoryStats = repositoryStats,
+                    onClearRepository = {
+                        scope.launch {
+                            withContext(Dispatchers.IO) { SquigLocalRepository.clearDownloadedAssets(context) }
+                            repositoryStats = withContext(Dispatchers.IO) { SquigLocalRepository.stats(context) }
+                            showMessage("Offline cache cleared.")
+                        }
+                    },
+                    onResetDemoData = {
+                        curves.clear()
+                        curves.addAll(DemoData.samples())
+                        persistCurves()
+                        overlayRoute = OverlayRoute.NONE
+                        tabIndex = 0
+                        showMessage("Restored synthetic demo curves.")
+                    },
+                    onBack = { overlayRoute = OverlayRoute.NONE }
+                )
+            }
+            OverlayRoute.NONE -> {
+                Scaffold(
+                    modifier = Modifier.fillMaxSize(),
+                    containerColor = MaterialTheme.colorScheme.background,
+                    snackbarHost = { SnackbarHost(snackbarHostState) },
+                    topBar = {
+                        TopAppBar(
+                            title = {
+                                Text(
+                                    text = currentTab.topBarTitle,
+                                    style = MaterialTheme.typography.headlineMedium
+                                )
                             },
-                            onTargetImported = { imported ->
-                                addCurve(imported)
-                                status = "Added target: ${imported.name}. It is now available in Graph and EQ."
-                                scope.launch {
-                                    repositoryStats = withContext(Dispatchers.IO) { SquigLocalRepository.stats(context) }
-                                }
-                                activeSheet = ActiveSheet.NONE
-                                tabIndex = 0
-                            }
-                        )
-                        ActiveSheet.SETTINGS -> SettingsScreen(
-                            themeMode = settings.themeMode,
-                            onThemeModeChange = { updateSettings(settings.copy(themeMode = it)) },
-                            dynamicColor = settings.dynamicColor,
-                            onDynamicColorChange = { updateSettings(settings.copy(dynamicColor = it)) },
-                            smoothing = settings.smoothing,
-                            onSmoothingChange = { updateSettings(settings.copy(smoothing = it)) },
-                            normalized = settings.normalized,
-                            onNormalizedChange = { updateSettings(settings.copy(normalized = it)) },
-                            repositoryStats = repositoryStats,
-                            onClearRepository = {
-                                scope.launch {
-                                    withContext(Dispatchers.IO) { SquigLocalRepository.clearDownloadedAssets(context) }
-                                    repositoryStats = withContext(Dispatchers.IO) { SquigLocalRepository.stats(context) }
-                                    status = "Downloaded source files cleared. Imported curves remain in the local curve library."
+                            actions = {
+                                if (currentTab == PrimaryTab.TARGET) {
+                                    Button(
+                                        onClick = { saveTargetTrigger += 1 },
+                                        shape = CircleShape,
+                                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                                        modifier = Modifier.padding(end = 12.dp)
+                                    ) {
+                                        Text("Save")
+                                    }
+                                } else {
+                                    FilledTonalIconButton(
+                                        onClick = { overlayRoute = OverlayRoute.SETTINGS },
+                                        modifier = Modifier.padding(end = 10.dp),
+                                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                            contentColor = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    ) {
+                                        Icon(Icons.Filled.Settings, contentDescription = "Settings")
+                                    }
                                 }
                             },
-                            onResetDemoData = {
-                                curves.clear()
-                                curves.addAll(DemoData.samples())
-                                persistCurves()
-                                status = "Restored synthetic demo curves."
-                            }
+                            colors = TopAppBarDefaults.topAppBarColors(
+                                containerColor = MaterialTheme.colorScheme.background
+                            )
                         )
-                        ActiveSheet.NONE -> Unit
+                    },
+                    bottomBar = {
+                        FloatingMorphingNavigationDock(
+                            destinations = listOf(
+                                MorphNavDestination("graph", "Graph", Icons.Filled.ShowChart),
+                                MorphNavDestination("target", "Target", Icons.Filled.Tune),
+                                MorphNavDestination("eq", "EQ", Icons.Filled.Equalizer)
+                            ),
+                            selectedIndex = tabIndex,
+                            onSelectIndex = {
+                                tabIndex = it
+                                isFabCollapsed = false
+                            },
+                            isFabCollapsed = isFabCollapsed,
+                            fabLabel = fabLabel,
+                            fabIcon = fabIcon,
+                            onFabClick = fabAction
+                        )
+                    }
+                ) { padding ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(top = padding.calculateTopPadding())
+                    ) {
+                        when (currentTab) {
+                            PrimaryTab.GRAPH -> GraphScreen(
+                                curves = curves.toList(),
+                                smoothing = settings.smoothing,
+                                onSmoothingChange = { updateSettings(settings.copy(smoothing = it)) },
+                                normalized = settings.normalized,
+                                onNormalizedChange = { updateSettings(settings.copy(normalized = it)) },
+                                onCurveChange = ::updateCurve,
+                                onDelete = ::deleteCurveWithUndo,
+                                onAddCurve = { overlayRoute = OverlayRoute.ADD_CURVE },
+                                onFabCollapseChange = { isFabCollapsed = it }
+                            )
+                            PrimaryTab.TARGET -> TargetScreen(
+                                referenceMeasurement = curves.firstOrNull {
+                                    it.kind == CurveKind.MEASUREMENT && it.visible
+                                },
+                                externalSaveTrigger = saveTargetTrigger,
+                                onSaveTarget = {
+                                    addCurve(it)
+                                    tabIndex = 0
+                                    showMessage("Saved target: ${it.name}")
+                                },
+                                onFabCollapseChange = { isFabCollapsed = it }
+                            )
+                            PrimaryTab.EQ -> EqScreen(
+                                curves = curves.toList(),
+                                selectedMeasurementId = selectedEqMeasurementId,
+                                onSelectMeasurementId = { selectedEqMeasurementId = it },
+                                selectedTargetId = selectedEqTargetId,
+                                onSelectTargetId = { selectedEqTargetId = it },
+                                externalCopyTrigger = copyEqTrigger,
+                                onShowMessage = ::showMessage,
+                                onFabCollapseChange = { isFabCollapsed = it }
+                            )
+                        }
                     }
                 }
             }

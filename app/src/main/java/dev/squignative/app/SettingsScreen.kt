@@ -3,20 +3,32 @@ package dev.squignative.app
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Slider
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -25,46 +37,80 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import java.util.Locale
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     themeMode: ThemeMode,
     onThemeModeChange: (ThemeMode) -> Unit,
     dynamicColor: Boolean,
     onDynamicColorChange: (Boolean) -> Unit,
-    smoothing: Float,
-    onSmoothingChange: (Float) -> Unit,
-    normalized: Boolean,
-    onNormalizedChange: (Boolean) -> Unit,
     repositoryStats: LocalRepositoryStats = LocalRepositoryStats(0, 0, 0),
     onClearRepository: () -> Unit = {},
-    onResetDemoData: () -> Unit = {}
+    onResetDemoData: () -> Unit = {},
+    onBack: () -> Unit = {}
 ) {
     var confirmClear by remember { mutableStateOf(false) }
+    var confirmReset by remember { mutableStateOf(false) }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        Text("Settings", style = MaterialTheme.typography.headlineSmall)
-
-        Card {
-            Column(
-                Modifier.fillMaxWidth().padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text("Appearance", style = MaterialTheme.typography.titleMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ThemeMode.entries.forEach { mode ->
-                        FilterChip(
-                            selected = themeMode == mode,
-                            onClick = { onThemeModeChange(mode) },
-                            label = {
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            TopAppBar(
+                title = { Text("Settings", style = MaterialTheme.typography.headlineSmall) },
+                navigationIcon = {
+                    FilledTonalIconButton(
+                        onClick = onBack,
+                        modifier = Modifier.padding(start = 8.dp),
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            contentColor = MaterialTheme.colorScheme.onSurface
+                        )
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background
+                )
+            )
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp)
+        ) {
+            // Section 1: Appearance
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    text = "Appearance",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(start = 8.dp, bottom = 6.dp)
+                )
+                Surface(
+                    shape = groupedItemShape(0, 2),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow
+                ) {
+                    SingleChoiceSegmentedButtonRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                    ) {
+                        ThemeMode.entries.forEachIndexed { index, mode ->
+                            SegmentedButton(
+                                selected = themeMode == mode,
+                                onClick = { onThemeModeChange(mode) },
+                                shape = SegmentedButtonDefaults.itemShape(
+                                    index = index,
+                                    count = ThemeMode.entries.size
+                                )
+                            ) {
                                 Text(
                                     when (mode) {
                                         ThemeMode.SYSTEM -> "System"
@@ -73,82 +119,110 @@ fun SettingsScreen(
                                     }
                                 )
                             }
-                        )
+                        }
                     }
                 }
-                SettingSwitch(
-                    "Dynamic colour",
-                    "Use Android system colours instead of the Squig Native palette.",
-                    dynamicColor,
-                    onDynamicColorChange
-                )
-            }
-        }
-
-        Card {
-            Column(
-                Modifier.fillMaxWidth().padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text("Graph defaults", style = MaterialTheme.typography.titleMedium)
-                SettingSwitch(
-                    "Normalize at 500 Hz",
-                    "Align curves at 500 Hz before comparison.",
-                    normalized,
-                    onNormalizedChange
-                )
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Surface(
+                    shape = groupedItemShape(1, 2),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow
+                ) {
                     Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Smoothing", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            String.format(Locale.US, "1/%.0f oct", 1.0 / CurveMath.sigmaOctaves(smoothing)),
-                            style = MaterialTheme.typography.labelLarge
-                        )
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text("Dynamic color", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                "Use Android wallpaper system colors",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(checked = dynamicColor, onCheckedChange = onDynamicColorChange)
                     }
-                    Slider(value = smoothing, onValueChange = onSmoothingChange, valueRange = 0f..1f)
                 }
             }
-        }
 
-        Card {
-            Column(
-                Modifier.fillMaxWidth().padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text("Offline repository", style = MaterialTheme.typography.titleMedium)
+            // Section 2: Offline repository
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
-                    "${repositoryStats.measurementCount} measurement files · ${repositoryStats.targetCount} target files",
-                    style = MaterialTheme.typography.bodyMedium
+                    text = "Offline repository",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(start = 8.dp, bottom = 6.dp)
                 )
-                Text(
-                    "Downloaded data uses ${repositoryStats.totalBytes / 1024} KB. Files are stored privately on this device, outside the APK.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                OutlinedButton(
-                    onClick = { confirmClear = true },
-                    enabled = repositoryStats.measurementCount + repositoryStats.targetCount > 0,
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text("Clear downloaded measurements and targets") }
+                Surface(
+                    shape = groupedItemShape(0, 1),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            "${repositoryStats.measurementCount} measurement files · ${repositoryStats.targetCount} target files",
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                        Text(
+                            "${repositoryStats.totalBytes / 1024} KB cached privately on this device. Imported curves remain in your local library.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FilledTonalButton(
+                            onClick = { confirmClear = true },
+                            enabled = repositoryStats.measurementCount + repositoryStats.targetCount > 0,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Clear downloaded cache…")
+                        }
+                    }
+                }
             }
-        }
 
-        Card {
-            Column(
-                Modifier.fillMaxWidth().padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text("Curve storage", style = MaterialTheme.typography.titleMedium)
+            // Section 3: Curve library
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
-                    "Imported and generated curves remain in the app's local curve library, separately from the downloadable source-file cache.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    text = "Curve library",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(start = 8.dp, bottom = 6.dp)
                 )
-                OutlinedButton(onClick = onResetDemoData, modifier = Modifier.fillMaxWidth()) {
-                    Text("Restore synthetic demo curves")
+                Surface(
+                    shape = groupedItemShape(0, 1),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            "Replaces your current active library with the two synthetic demonstration curves.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FilledTonalButton(
+                            onClick = { confirmReset = true },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                                contentColor = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        ) {
+                            Text("Restore synthetic demo curves…")
+                        }
+                    }
                 }
             }
         }
@@ -157,44 +231,41 @@ fun SettingsScreen(
     if (confirmClear) {
         AlertDialog(
             onDismissRequest = { confirmClear = false },
-            title = { Text("Clear offline repository?") },
-            text = { Text("Downloaded measurement and target files will be removed. Curves already imported into your local curve library will remain.") },
+            title = { Text("Clear offline cache?") },
+            text = {
+                Text("Downloaded measurement and target source files will be removed. Curves already added to your local library remain intact.")
+            },
             confirmButton = {
                 TextButton(onClick = {
                     confirmClear = false
                     onClearRepository()
-                }) { Text("Clear downloads") }
+                }) { Text("Clear cache") }
             },
             dismissButton = {
                 TextButton(onClick = { confirmClear = false }) { Text("Cancel") }
             }
         )
     }
-}
 
-@Composable
-private fun SettingSwitch(
-    title: String,
-    description: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
-) {
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(
-            Modifier.weight(1f).padding(end = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            Text(
-                description,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    if (confirmReset) {
+        AlertDialog(
+            onDismissRequest = { confirmReset = false },
+            title = { Text("Restore demo curves?") },
+            text = {
+                Text("Your current local curve library will be replaced with synthetic sample curves. Downloaded cache files stay intact.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmReset = false
+                        onResetDemoData()
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                ) { Text("Restore") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmReset = false }) { Text("Cancel") }
+            }
+        )
     }
 }
