@@ -6,15 +6,16 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -38,9 +39,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,7 +47,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -68,8 +65,10 @@ data class MorphNavDestination(
 )
 
 /**
- * Borderless Material 3 Expressive Floating Navigation Capsule + Detached Circular Action FAB.
- * Uses pure tonal elevation (surfaceContainerHigh) with zero outline borders.
+ * Instant-response Material 3 Expressive Floating Navigation Dock + Detached Circular FAB.
+ * - Zero drag-gesture touch-slop delay: taps dispatch on the immediate frame
+ * - Soft feathered vertical fade above the dock removes any sharp cutout edge
+ * - Pure tonal elevation (surfaceContainerHigh), zero harsh outline borders
  */
 @Composable
 fun FloatingMorphingNavigationDock(
@@ -85,119 +84,106 @@ fun FloatingMorphingNavigationDock(
     require(destinations.size in 2..3) { "FloatingMorphingNavigationDock supports 2 to 3 primary destinations." }
     val motion = LocalMotionSpec.current
     val haptics = LocalHapticFeedback.current
-    var drag by remember { mutableFloatStateOf(0f) }
 
     val dockScale by animateFloatAsState(
-        targetValue = if (isFabCollapsed) 0.95f else 1f,
+        targetValue = if (isFabCollapsed) 0.96f else 1f,
         animationSpec = motion.spatial,
         label = "dock_scroll_scale"
     )
-    val scrimColor = MaterialTheme.colorScheme.background
+    val bg = MaterialTheme.colorScheme.background
 
-    Row(
+    Column(
         modifier = modifier
             .fillMaxWidth()
             .background(
                 Brush.verticalGradient(
-                    colors = listOf(Color.Transparent, scrimColor.copy(alpha = 0.85f), scrimColor)
+                    colorStops = arrayOf(
+                        0.00f to Color.Transparent,
+                        0.28f to bg.copy(alpha = 0.42f),
+                        0.60f to bg.copy(alpha = 0.86f),
+                        1.00f to bg
+                    )
                 )
             )
-            .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 10.dp)
-            .graphicsLayer {
-                scaleX = dockScale
-                scaleY = dockScale
-            },
-        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically
     ) {
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            contentColor = MaterialTheme.colorScheme.onSurface,
-            shape = CircleShape,
-            tonalElevation = 4.dp,
-            shadowElevation = 6.dp,
+        // Feathered lead-in zone above the floating dock so scrolling content fades softly
+        Spacer(Modifier.height(22.dp))
+
+        Row(
             modifier = Modifier
-                .weight(1f, fill = false)
-                .height(62.dp)
-                .pointerInput(destinations.size, selectedIndex) {
-                    val threshold = 32.dp.toPx()
-                    var triggered = false
-                    detectHorizontalDragGestures(
-                        onDragStart = { drag = 0f; triggered = false },
-                        onDragEnd = { drag = 0f; triggered = false },
-                        onDragCancel = { drag = 0f; triggered = false },
-                        onHorizontalDrag = { change, amount ->
-                            change.consume()
-                            if (triggered) return@detectHorizontalDragGestures
-                            drag += amount
-                            if (drag <= -threshold && selectedIndex < destinations.lastIndex) {
-                                triggered = true
-                                drag = 0f
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onSelectIndex(selectedIndex + 1)
-                            } else if (drag >= threshold && selectedIndex > 0) {
-                                triggered = true
-                                drag = 0f
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onSelectIndex(selectedIndex - 1)
-                            }
-                        }
-                    )
-                }
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = AppSpacing.lg, vertical = 10.dp)
+                .graphicsLayer {
+                    scaleX = dockScale
+                    scaleY = dockScale
+                },
+            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                shape = CircleShape,
+                tonalElevation = 3.dp,
+                shadowElevation = 3.dp,
                 modifier = Modifier
-                    .selectableGroup()
-                    .padding(horizontal = 6.dp, vertical = 5.dp),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .weight(1f, fill = false)
+                    .height(60.dp)
             ) {
-                destinations.forEachIndexed { index, destination ->
-                    val selected = index == selectedIndex
-                    ExpressiveDockTabItem(
-                        destination = destination,
-                        selected = selected,
-                        onClick = {
-                            if (!selected) {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onSelectIndex(index)
-                            }
-                        },
-                        modifier = Modifier.animateContentSize(
-                            spring(dampingRatio = 0.78f, stiffness = 420f)
+                Row(
+                    modifier = Modifier
+                        .selectableGroup()
+                        .padding(horizontal = 5.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    destinations.forEachIndexed { index, destination ->
+                        val selected = index == selectedIndex
+                        ExpressiveDockTabItem(
+                            destination = destination,
+                            selected = selected,
+                            onClick = {
+                                if (!selected) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelectIndex(index)
+                                }
+                            },
+                            modifier = Modifier.animateContentSize(
+                                spring(dampingRatio = 0.86f, stiffness = 1200f)
+                            )
                         )
-                    )
+                    }
                 }
             }
-        }
 
-        FloatingActionButton(
-            onClick = {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onFabClick()
-            },
-            shape = CircleShape,
-            containerColor = MaterialTheme.colorScheme.primary,
-            contentColor = MaterialTheme.colorScheme.onPrimary,
-            elevation = FloatingActionButtonDefaults.elevation(
-                defaultElevation = 4.dp,
-                pressedElevation = 6.dp
-            ),
-            modifier = Modifier
-                .size(62.dp)
-                .semantics { contentDescription = fabLabel }
-        ) {
-            AnimatedContent(
-                targetState = fabIcon,
-                transitionSpec = { fadeIn(motion.micro) togetherWith fadeOut(motion.micro) },
-                label = "dock_fab_icon"
-            ) { icon ->
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    modifier = Modifier.size(26.dp)
-                )
+            FloatingActionButton(
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onFabClick()
+                },
+                shape = CircleShape,
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                elevation = FloatingActionButtonDefaults.elevation(
+                    defaultElevation = 3.dp,
+                    pressedElevation = 5.dp
+                ),
+                modifier = Modifier
+                    .size(60.dp)
+                    .semantics { contentDescription = fabLabel }
+            ) {
+                AnimatedContent(
+                    targetState = fabIcon,
+                    transitionSpec = { fadeIn(tween(100)) togetherWith fadeOut(tween(80)) },
+                    label = "dock_fab_icon"
+                ) { icon ->
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        modifier = Modifier.size(25.dp)
+                    )
+                }
             }
         }
     }
@@ -210,22 +196,21 @@ private fun ExpressiveDockTabItem(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val motion = LocalMotionSpec.current
     val bg by animateColorAsState(
         targetValue = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-        animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
+        animationSpec = spring(dampingRatio = 0.88f, stiffness = 1400f),
         label = "tab_bg"
     )
     val fg by animateColorAsState(
         targetValue = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-        animationSpec = spring(dampingRatio = 0.85f, stiffness = 900f),
+        animationSpec = spring(dampingRatio = 0.88f, stiffness = 1400f),
         label = "tab_fg"
     )
 
     Box(
         modifier = modifier
-            .height(52.dp)
-            .widthIn(min = 68.dp)
+            .height(50.dp)
+            .widthIn(min = 66.dp)
             .clip(CircleShape)
             .background(bg)
             .selectable(
@@ -233,7 +218,7 @@ private fun ExpressiveDockTabItem(
                 onClick = onClick,
                 role = Role.Tab
             )
-            .padding(horizontal = if (selected) 18.dp else 14.dp),
+            .padding(horizontal = if (selected) 16.dp else 14.dp),
         contentAlignment = Alignment.Center
     ) {
         Row(
@@ -242,8 +227,8 @@ private fun ExpressiveDockTabItem(
         ) {
             AnimatedVisibility(
                 visible = selected,
-                enter = expandHorizontally(spring<IntSize>(dampingRatio = 0.78f, stiffness = 420f)) + fadeIn(motion.micro),
-                exit = shrinkHorizontally(spring<IntSize>(dampingRatio = 0.88f, stiffness = 650f)) + fadeOut(motion.micro)
+                enter = expandHorizontally(spring<IntSize>(dampingRatio = 0.88f, stiffness = 1400f)) + fadeIn(tween(90)),
+                exit = shrinkHorizontally(spring<IntSize>(dampingRatio = 0.90f, stiffness = 1400f)) + fadeOut(tween(70))
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
@@ -252,7 +237,7 @@ private fun ExpressiveDockTabItem(
                         tint = fg,
                         modifier = Modifier.size(20.dp)
                     )
-                    Spacer(Modifier.width(7.dp))
+                    Spacer(Modifier.width(6.dp))
                 }
             }
             Text(

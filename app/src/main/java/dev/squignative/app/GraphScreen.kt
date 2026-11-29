@@ -331,7 +331,20 @@ private fun CurveListRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
-                    if (channelTag != null) {
+                    if (curve.hasStereoChannels) {
+                        Surface(
+                            onClick = { onCurveChange(curve.copy(channelMode = curve.channelMode.next())) },
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.secondaryContainer
+                        ) {
+                            Text(
+                                text = curve.channelMode.shortLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    } else if (channelTag != null) {
                         Surface(
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.surfaceContainerHighest
@@ -425,7 +438,7 @@ fun ResponseChart(
     val processedCurves = remember(curves, smoothing, normalized, curvePalette, colorMap) {
         var mIdx = 0
         curves.map { curve ->
-            val raw = if (normalized) CurveMath.normalizeAt(curve.points) else curve.points
+            val raw = if (normalized) CurveMath.normalizeAt(curve.activePoints) else curve.activePoints
             val smoothed = CurveMath.smooth(raw, smoothing)
             val color = colorMap?.get(curve.id) ?: if (curve.kind == CurveKind.TARGET) {
                 curvePalette.target

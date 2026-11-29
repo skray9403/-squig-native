@@ -141,18 +141,28 @@ fun EqScreen(
     }
 
     // Unified Curve Pool: ANY curve (earphone or target) can be chosen in EITHER dropdown
-    val sourceCurve = curves.firstOrNull { it.id == selectedMeasurementId }
+    val rawSourceCurve = curves.firstOrNull { it.id == selectedMeasurementId }
         ?: curves.firstOrNull { it.visible && it.kind == CurveKind.MEASUREMENT }
         ?: curves.firstOrNull()
 
-    val targetCurve = curves.firstOrNull { it.id == selectedTargetId && it.id != sourceCurve?.id }
-        ?: curves.firstOrNull { it.id != sourceCurve?.id && it.visible }
-        ?: curves.firstOrNull { it.id != sourceCurve?.id }
+    val rawTargetCurve = curves.firstOrNull { it.id == selectedTargetId && it.id != rawSourceCurve?.id }
+        ?: curves.firstOrNull { it.id != rawSourceCurve?.id && it.visible }
+        ?: curves.firstOrNull { it.id != rawSourceCurve?.id }
+
+    var sourceChannel by remember(rawSourceCurve?.id) { mutableStateOf(rawSourceCurve?.channelMode ?: ChannelMode.AVG) }
+    var targetChannel by remember(rawTargetCurve?.id) { mutableStateOf(rawTargetCurve?.channelMode ?: ChannelMode.AVG) }
+
+    val sourceCurve = remember(rawSourceCurve, sourceChannel) {
+        rawSourceCurve?.copy(channelMode = sourceChannel)
+    }
+    val targetCurve = remember(rawTargetCurve, targetChannel) {
+        rawTargetCurve?.copy(channelMode = targetChannel)
+    }
 
     var solvedResult by remember { mutableStateOf<PeqResult?>(null) }
     var solvedPairKey by remember { mutableStateOf<String?>(null) }
-    val currentPairKey = remember(sourceCurve?.id, targetCurve?.id) {
-        if (sourceCurve != null && targetCurve != null) "${sourceCurve.id}|${targetCurve.id}" else null
+    val currentPairKey = remember(sourceCurve?.id, targetCurve?.id, sourceChannel, targetChannel) {
+        if (sourceCurve != null && targetCurve != null) "${sourceCurve.id}:${sourceChannel.name}|${targetCurve.id}:${targetChannel.name}" else null
     }
 
     LaunchedEffect(currentPairKey) {
@@ -167,14 +177,14 @@ fun EqScreen(
         val t = targetCurve ?: return
         val res = EqGenerator.generate(m, t)
         solvedResult = res
-        solvedPairKey = "${m.id}|${t.id}"
+        solvedPairKey = "${m.id}:${m.channelMode.name}|${t.id}:${t.channelMode.name}"
         audioEngine.setPeq(res)
         onShowMessage("AutoEQ solved (${res.filters.size} bands).")
     }
 
     val postEqPoints = remember(sourceCurve, solvedResult) {
         if (sourceCurve != null && solvedResult != null) {
-            EqGenerator.applyFilters(CurveMath.normalizeAt(sourceCurve.points), solvedResult!!.filters)
+            EqGenerator.applyFilters(CurveMath.normalizeAt(sourceCurve.activePoints), solvedResult!!.filters)
         } else null
     }
 
@@ -387,6 +397,43 @@ fun EqScreen(
         }
 
         if (sourceCurve != null && targetCurve != null) {
+            if (sourceCurve.hasStereoChannels || targetCurve.hasStereoChannels) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (sourceCurve.hasStereoChannels) {
+                        Surface(
+                            onClick = { sourceChannel = sourceChannel.next() },
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.secondaryContainer
+                        ) {
+                            Text(
+                                text = "Device: ${sourceChannel.shortLabel}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                    if (targetCurve.hasStereoChannels) {
+                        Surface(
+                            onClick = { targetChannel = targetChannel.next() },
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.secondaryContainer
+                        ) {
+                            Text(
+                                text = "Match: ${targetChannel.shortLabel}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
             // Hero Before / After EQ Overlay Chart (extraLarge 28dp shape)
             ResponseChart(
                 curves = listOf(sourceCurve, targetCurve.copy(kind = CurveKind.TARGET)),

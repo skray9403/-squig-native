@@ -22,6 +22,18 @@ data class ResponsePoint(
     val db: Double
 )
 
+enum class ChannelMode(val shortLabel: String) {
+    AVG("L+R"),
+    LEFT("L"),
+    RIGHT("R");
+
+    fun next(): ChannelMode = when (this) {
+        AVG -> LEFT
+        LEFT -> RIGHT
+        RIGHT -> AVG
+    }
+}
+
 data class ResponseCurve(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
@@ -29,8 +41,21 @@ data class ResponseCurve(
     val points: List<ResponsePoint>,
     val visible: Boolean = true,
     val source: String = "Imported file",
-    val synthetic: Boolean = false
-)
+    val synthetic: Boolean = false,
+    val leftPoints: List<ResponsePoint>? = null,
+    val rightPoints: List<ResponsePoint>? = null,
+    val channelMode: ChannelMode = ChannelMode.AVG
+) {
+    val hasStereoChannels: Boolean
+        get() = !leftPoints.isNullOrEmpty() && !rightPoints.isNullOrEmpty()
+
+    val activePoints: List<ResponsePoint>
+        get() = when (channelMode) {
+            ChannelMode.LEFT -> leftPoints ?: points
+            ChannelMode.RIGHT -> rightPoints ?: points
+            ChannelMode.AVG -> points
+        }
+}
 
 data class TargetConfig(
     val bassGainDb: Float = 3.0f,
@@ -231,8 +256,8 @@ object EqGenerator {
     }
 
     fun generate(measurement: ResponseCurve, target: ResponseCurve): PeqResult {
-        val measured = CurveMath.normalizeAt(measurement.points)
-        val wanted = CurveMath.normalizeAt(target.points)
+        val measured = CurveMath.normalizeAt(measurement.activePoints)
+        val wanted = CurveMath.normalizeAt(target.activePoints)
 
         val evalGrid = (0 until 160).map { i ->
             20.0 * exp(i.toDouble() / 159.0 * ln(20000.0 / 20.0))
@@ -309,8 +334,8 @@ object EqGenerator {
     }
 
     fun graphicEqText(measurement: ResponseCurve, target: ResponseCurve): String {
-        val measured = CurveMath.normalizeAt(measurement.points)
-        val wanted = CurveMath.normalizeAt(target.points)
+        val measured = CurveMath.normalizeAt(measurement.activePoints)
+        val wanted = CurveMath.normalizeAt(target.activePoints)
         val values = (0 until 127).map { index ->
             val frequency = 20.0 * exp(index.toDouble() / 126.0 * ln(20000.0 / 20.0))
             val gain = (CurveMath.interpolate(wanted, frequency) -

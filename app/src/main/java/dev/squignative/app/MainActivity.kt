@@ -12,14 +12,15 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -55,6 +56,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
@@ -149,6 +151,13 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
     fun updateSettings(newSettings: AppSettings) {
         settings = newSettings
         CurveStore.saveSettings(context, newSettings)
+    }
+
+    fun recordRecentSearch(query: String) {
+        val clean = query.trim()
+        if (clean.length < 2) return
+        val updated = (listOf(clean) + settings.recentSearches.filterNot { it.equals(clean, ignoreCase = true) }).take(6)
+        updateSettings(settings.copy(recentSearches = updated))
     }
 
     fun persistCurves() {
@@ -248,7 +257,6 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
         }
     }
 
-    // Native Android Predictive Back gesture with live 1:1 scale & corner morph
     PredictiveBackHandler(enabled = overlayRoute != OverlayRoute.NONE || tabIndex != 0) { progressFlow ->
         try {
             progressFlow.collect { backEvent ->
@@ -272,19 +280,21 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
         PrimaryTab.EQ -> Triple("Copy PEQ", Icons.Rounded.ContentCopy) { copyEqTrigger += 1 }
     }
 
-    ExpressiveNativeTheme(darkTheme = darkTheme, dynamicColor = settings.dynamicColor) {
+    ExpressiveNativeTheme(darkTheme = darkTheme) {
         val backScale = 1f - (predictiveBackProgress * 0.10f)
         val backCorner = (predictiveBackProgress * 28f).dp
+        val navBarBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        val unifiedBottomClearance = AppSpacing.dockClearance + navBarBottomInset
 
         AnimatedContent(
             targetState = overlayRoute,
             transitionSpec = {
                 if (targetState != OverlayRoute.NONE) {
-                    (slideInVertically(tween(260)) { it / 8 } + fadeIn(tween(220))) togetherWith
-                        fadeOut(tween(180))
+                    (slideInVertically(tween(220)) { it / 10 } + fadeIn(tween(180))) togetherWith
+                        fadeOut(tween(140))
                 } else {
-                    fadeIn(tween(220)) togetherWith
-                        (slideOutVertically(tween(240)) { it / 8 } + fadeOut(tween(180)))
+                    fadeIn(tween(180)) togetherWith
+                        (slideOutVertically(tween(200)) { it / 10 } + fadeOut(tween(140)))
                 }
             },
             label = "root_overlay_transition"
@@ -304,6 +314,9 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
                     OverlayRoute.ADD_CURVE -> {
                         SquigCatalogScreen(
                             enabledSourceIds = settings.enabledSourceIds,
+                            recentSearches = settings.recentSearches,
+                            onRecordSearch = ::recordRecentSearch,
+                            onClearRecentSearches = { updateSettings(settings.copy(recentSearches = emptyList())) },
                             onImported = { imported ->
                                 imported.forEach(::addCurve)
                                 scope.launch {
@@ -328,8 +341,6 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
                         SettingsScreen(
                             themeMode = settings.themeMode,
                             onThemeModeChange = { updateSettings(settings.copy(themeMode = it)) },
-                            dynamicColor = settings.dynamicColor,
-                            onDynamicColorChange = { updateSettings(settings.copy(dynamicColor = it)) },
                             enabledSourceIds = settings.enabledSourceIds,
                             onEnabledSourceIdsChange = { updateSettings(settings.copy(enabledSourceIds = it)) },
                             repositoryStats = repositoryStats,
@@ -355,25 +366,13 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
                         Scaffold(
                             modifier = Modifier.fillMaxSize(),
                             containerColor = MaterialTheme.colorScheme.background,
-                            snackbarHost = {
-                                SnackbarHost(snackbarHostState) { data ->
-                                    Snackbar(
-                                        snackbarData = data,
-                                        shape = RoundedCornerShape(16.dp),
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                                    )
-                                }
-                            },
                             topBar = {
                                 TopAppBar(
                                     title = {
-                                        AnimatedContent(
-                                            targetState = currentTab.topBarTitle,
-                                            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
-                                            label = "topbar_title"
-                                        ) { title ->
-                                            Text(text = title, style = MaterialTheme.typography.headlineMedium)
-                                        }
+                                        Text(
+                                            text = currentTab.topBarTitle,
+                                            style = MaterialTheme.typography.headlineMedium
+                                        )
                                     },
                                     actions = {
                                         FilledTonalIconButton(
@@ -391,8 +390,87 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
                                         containerColor = MaterialTheme.colorScheme.background
                                     )
                                 )
-                            },
-                            bottomBar = {
+                            }
+                        ) { padding ->
+                            // Full-bleed Box lets content scroll smoothly under the feathered dock with ZERO cutout
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(top = padding.calculateTopPadding())
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            if (tabIndex != 0 && predictiveBackProgress > 0f) {
+                                                scaleX = backScale
+                                                scaleY = backScale
+                                            }
+                                        }
+                                ) {
+                                    AnimatedContent(
+                                        targetState = currentTab,
+                                        transitionSpec = {
+                                            fadeIn(tween(110)) togetherWith fadeOut(tween(80))
+                                        },
+                                        label = "instant_tab_transition"
+                                    ) { tab ->
+                                        when (tab) {
+                                            PrimaryTab.GRAPH -> GraphScreen(
+                                                curves = curves.toList(),
+                                                smoothing = settings.smoothing,
+                                                onSmoothingChange = { updateSettings(settings.copy(smoothing = it)) },
+                                                normalized = settings.normalized,
+                                                onNormalizedChange = { updateSettings(settings.copy(normalized = it)) },
+                                                onCurveChange = ::updateCurve,
+                                                onDelete = ::deleteCurveWithUndo,
+                                                onAddCurve = { overlayRoute = OverlayRoute.ADD_CURVE },
+                                                bottomPadding = unifiedBottomClearance,
+                                                onFabCollapseChange = { isFabCollapsed = it }
+                                            )
+                                            PrimaryTab.TARGET -> TargetScreen(
+                                                referenceMeasurement = curves.firstOrNull {
+                                                    it.kind == CurveKind.MEASUREMENT && it.visible
+                                                },
+                                                externalSaveTrigger = saveTargetTrigger,
+                                                onSaveTarget = {
+                                                    addCurve(it)
+                                                    tabIndex = 0
+                                                    showMessage("Saved target: ${it.name}")
+                                                },
+                                                bottomPadding = unifiedBottomClearance,
+                                                onFabCollapseChange = { isFabCollapsed = it }
+                                            )
+                                            PrimaryTab.EQ -> EqScreen(
+                                                curves = curves.toList(),
+                                                selectedMeasurementId = selectedEqMeasurementId,
+                                                onSelectMeasurementId = { selectedEqMeasurementId = it },
+                                                selectedTargetId = selectedEqTargetId,
+                                                onSelectTargetId = { selectedEqTargetId = it },
+                                                externalCopyTrigger = copyEqTrigger,
+                                                bottomPadding = unifiedBottomClearance,
+                                                onShowMessage = ::showMessage,
+                                                onFabCollapseChange = { isFabCollapsed = it }
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // Snackbar positioned cleanly above the feathered floating dock
+                                SnackbarHost(
+                                    hostState = snackbarHostState,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .padding(bottom = unifiedBottomClearance - 8.dp)
+                                ) { data ->
+                                    Snackbar(
+                                        snackbarData = data,
+                                        shape = RoundedCornerShape(16.dp),
+                                        modifier = Modifier.padding(horizontal = AppSpacing.md)
+                                    )
+                                }
+
+                                // Feathered floating dock mounted at BottomCenter (zero hard cutout!)
                                 FloatingMorphingNavigationDock(
                                     destinations = listOf(
                                         MorphNavDestination("graph", "Graph", Icons.Filled.ShowChart),
@@ -407,70 +485,9 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
                                     isFabCollapsed = isFabCollapsed,
                                     fabLabel = fabLabel,
                                     fabIcon = fabIcon,
-                                    onFabClick = fabAction
+                                    onFabClick = fabAction,
+                                    modifier = Modifier.align(Alignment.BottomCenter)
                                 )
-                            }
-                        ) { padding ->
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(top = padding.calculateTopPadding())
-                                    .graphicsLayer {
-                                        if (tabIndex != 0 && predictiveBackProgress > 0f) {
-                                            scaleX = backScale
-                                            scaleY = backScale
-                                        }
-                                    }
-                            ) {
-                                AnimatedContent(
-                                    targetState = currentTab,
-                                    transitionSpec = {
-                                        val forward = targetState.ordinal > initialState.ordinal
-                                        val slideIn = slideInHorizontally(tween(240)) { if (forward) it / 8 else -it / 8 }
-                                        val slideOut = slideOutHorizontally(tween(200)) { if (forward) -it / 10 else it / 10 }
-                                        (slideIn + fadeIn(tween(220))) togetherWith (slideOut + fadeOut(tween(160)))
-                                    },
-                                    label = "primary_tab_transition"
-                                ) { tab ->
-                                    when (tab) {
-                                        PrimaryTab.GRAPH -> GraphScreen(
-                                            curves = curves.toList(),
-                                            smoothing = settings.smoothing,
-                                            onSmoothingChange = { updateSettings(settings.copy(smoothing = it)) },
-                                            normalized = settings.normalized,
-                                            onNormalizedChange = { updateSettings(settings.copy(normalized = it)) },
-                                            onCurveChange = ::updateCurve,
-                                            onDelete = ::deleteCurveWithUndo,
-                                            onAddCurve = { overlayRoute = OverlayRoute.ADD_CURVE },
-                                            bottomPadding = padding.calculateBottomPadding(),
-                                            onFabCollapseChange = { isFabCollapsed = it }
-                                        )
-                                        PrimaryTab.TARGET -> TargetScreen(
-                                            referenceMeasurement = curves.firstOrNull {
-                                                it.kind == CurveKind.MEASUREMENT && it.visible
-                                            },
-                                            externalSaveTrigger = saveTargetTrigger,
-                                            onSaveTarget = {
-                                                addCurve(it)
-                                                tabIndex = 0
-                                                showMessage("Saved target: ${it.name}")
-                                            },
-                                            bottomPadding = padding.calculateBottomPadding(),
-                                            onFabCollapseChange = { isFabCollapsed = it }
-                                        )
-                                        PrimaryTab.EQ -> EqScreen(
-                                            curves = curves.toList(),
-                                            selectedMeasurementId = selectedEqMeasurementId,
-                                            onSelectMeasurementId = { selectedEqMeasurementId = it },
-                                            selectedTargetId = selectedEqTargetId,
-                                            onSelectTargetId = { selectedEqTargetId = it },
-                                            externalCopyTrigger = copyEqTrigger,
-                                            bottomPadding = padding.calculateBottomPadding(),
-                                            onShowMessage = ::showMessage,
-                                            onFabCollapseChange = { isFabCollapsed = it }
-                                        )
-                                    }
-                                }
                             }
                         }
                     }

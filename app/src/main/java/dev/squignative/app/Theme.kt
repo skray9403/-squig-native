@@ -31,6 +31,20 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import kotlin.math.abs
 
+/**
+ * Reusable global spacing system shared across all screens.
+ */
+object AppSpacing {
+    val xs: Dp = 4.dp
+    val sm: Dp = 8.dp
+    val md: Dp = 12.dp
+    val lg: Dp = 16.dp
+    val xl: Dp = 20.dp
+    val xxl: Dp = 24.dp
+    val xxxl: Dp = 32.dp
+    val dockClearance: Dp = 108.dp
+}
+
 @Immutable
 data class CurvePalette(
     val measurements: List<Color>,
@@ -74,12 +88,10 @@ val LocalCurvePalette = staticCompositionLocalOf { LightCurvePalette }
 
 @Immutable
 data class MotionSpec(
-    val micro: SpringSpec<Float> = spring(dampingRatio = 0.85f, stiffness = 900f),
-    val spatial: SpringSpec<Float> = spring(dampingRatio = 0.78f, stiffness = 420f),
-    val expressive: SpringSpec<Float> = spring(dampingRatio = 0.68f, stiffness = 340f),
-    val dismiss: SpringSpec<Float> = spring(dampingRatio = 0.88f, stiffness = 650f),
-    val microDp: SpringSpec<Dp> = spring(dampingRatio = 0.85f, stiffness = 900f),
-    val spatialDp: SpringSpec<Dp> = spring(dampingRatio = 0.78f, stiffness = 420f)
+    val instant: SpringSpec<Float> = spring(dampingRatio = 0.88f, stiffness = 1400f),
+    val micro: SpringSpec<Float> = spring(dampingRatio = 0.85f, stiffness = 950f),
+    val spatial: SpringSpec<Float> = spring(dampingRatio = 0.80f, stiffness = 480f),
+    val dismiss: SpringSpec<Float> = spring(dampingRatio = 0.90f, stiffness = 700f)
 )
 
 object MotionTokens {
@@ -90,7 +102,7 @@ object MotionTokens {
 
 val LocalMotionSpec = staticCompositionLocalOf { MotionTokens.Default }
 
-// Expressive Material 3 Light Scheme with clear tonal separation and vibrant container roles
+// Material 3 Expressive Light Fallback Scheme (used when pre-Android 12)
 private val LightScheme = lightColorScheme(
     primary = Color(0xFF264EC7),
     onPrimary = Color(0xFFFFFFFF),
@@ -104,9 +116,9 @@ private val LightScheme = lightColorScheme(
     onTertiary = Color(0xFFFFFFFF),
     tertiaryContainer = Color(0xFFC5F2E4),
     onTertiaryContainer = Color(0xFF002019),
-    background = Color(0xFFF2F3F9),
+    background = Color(0xFFF4F5FA),
     onBackground = Color(0xFF171A21),
-    surface = Color(0xFFF2F3F9),
+    surface = Color(0xFFF4F5FA),
     onSurface = Color(0xFF171A21),
     surfaceVariant = Color(0xFFE3E5F0),
     onSurfaceVariant = Color(0xFF474C5C),
@@ -123,7 +135,7 @@ private val LightScheme = lightColorScheme(
     onErrorContainer = Color(0xFF410002)
 )
 
-// Expressive Material 3 OLED Dark Scheme with clear tonal steps
+// Material 3 Expressive Dark Fallback Scheme (standard M3 dark surface, not harsh OLED black)
 private val DarkScheme = darkColorScheme(
     primary = Color(0xFFADC6FF),
     onPrimary = Color(0xFF002D6F),
@@ -131,25 +143,25 @@ private val DarkScheme = darkColorScheme(
     onPrimaryContainer = Color(0xFFDCE5FF),
     secondary = Color(0xFFC0C6DF),
     onSecondary = Color(0xFF283047),
-    secondaryContainer = Color(0xFF252B3E),
+    secondaryContainer = Color(0xFF282E42),
     onSecondaryContainer = Color(0xFFE0E5FA),
     tertiary = Color(0xFF70DFC2),
     onTertiary = Color(0xFF00382C),
     tertiaryContainer = Color(0xFF0C4235),
     onTertiaryContainer = Color(0xFFC5F2E4),
-    background = Color(0xFF000000),
-    onBackground = Color(0xFFF1F3FA),
-    surface = Color(0xFF000000),
-    onSurface = Color(0xFFF1F3FA),
-    surfaceVariant = Color(0xFF1A1E29),
+    background = Color(0xFF111318),
+    onBackground = Color(0xFFE3E5EE),
+    surface = Color(0xFF111318),
+    onSurface = Color(0xFFE3E5EE),
+    surfaceVariant = Color(0xFF1F232E),
     onSurfaceVariant = Color(0xFFA7AEC0),
-    surfaceContainerLowest = Color(0xFF000000),
-    surfaceContainerLow = Color(0xFF13161E),
-    surfaceContainer = Color(0xFF1B1F2B),
-    surfaceContainerHigh = Color(0xFF232837),
-    surfaceContainerHighest = Color(0xFF2C3244),
-    outline = Color(0xFF5D6375),
-    outlineVariant = Color(0xFF252A38),
+    surfaceContainerLowest = Color(0xFF0C0E13),
+    surfaceContainerLow = Color(0xFF191C24),
+    surfaceContainer = Color(0xFF1E222B),
+    surfaceContainerHigh = Color(0xFF262B36),
+    surfaceContainerHighest = Color(0xFF303644),
+    outline = Color(0xFF6B7184),
+    outlineVariant = Color(0xFF333947),
     error = Color(0xFFFFB4AB),
     onError = Color(0xFF690005),
     errorContainer = Color(0xFF6E1412),
@@ -160,7 +172,6 @@ val DisplayFontFamily = FontFamily.SansSerif
 val BodyFontFamily = FontFamily.SansSerif
 val NumericFontFamily = FontFamily.Monospace
 
-// Distinct typography hierarchy + dedicated tabular numeric treatment for dB / Hz / Q
 private val ExpressiveTypography = Typography(
     displaySmall = TextStyle(fontFamily = DisplayFontFamily, fontWeight = FontWeight.ExtraBold, fontSize = 34.sp, lineHeight = 40.sp, letterSpacing = (-0.025).sp),
     headlineMedium = TextStyle(fontFamily = DisplayFontFamily, fontWeight = FontWeight.Bold, fontSize = 28.sp, lineHeight = 34.sp, letterSpacing = (-0.02).sp),
@@ -176,20 +187,15 @@ private val ExpressiveTypography = Typography(
     labelSmall = TextStyle(fontFamily = NumericFontFamily, fontWeight = FontWeight.Medium, fontSize = 11.sp, lineHeight = 14.sp, fontFeatureSettings = "tnum")
 )
 
-// Deliberate M3 Expressive Shape Scale (avoiding uniform rounding everywhere)
 private val ExpressiveShapes = Shapes(
     extraSmall = RoundedCornerShape(4.dp),
     small = RoundedCornerShape(8.dp),
-    medium = RoundedCornerShape(14.dp),   // Text fields & dropdowns
-    large = RoundedCornerShape(18.dp),    // Cards & grouped containers
-    extraLarge = RoundedCornerShape(28.dp) // Hero chart & dialogs
+    medium = RoundedCornerShape(14.dp),
+    large = RoundedCornerShape(18.dp),
+    extraLarge = RoundedCornerShape(28.dp)
 )
 
-/**
- * Material 3 Expressive segmented container shape:
- * 18.dp outer corners on top/bottom items, 4.dp inner corners between adjacent items.
- */
-fun groupedItemShape(index: Int, count: Int, outer: Dp = 18.dp, inner: Dp = 4.dp): Shape {
+fun groupedItemShape(index: Int, count: Int, outer: Dp = 16.dp, inner: Dp = 4.dp): Shape {
     if (count <= 1) return RoundedCornerShape(outer)
     return when (index) {
         0 -> RoundedCornerShape(topStart = outer, topEnd = outer, bottomStart = inner, bottomEnd = inner)
@@ -198,10 +204,13 @@ fun groupedItemShape(index: Int, count: Int, outer: Dp = 18.dp, inner: Dp = 4.dp
     }
 }
 
+/**
+ * Always Material 3 Expressive: automatically uses Android 12+ wallpaper Dynamic Color
+ * with calibrated Light and standard M3 Dark fallbacks.
+ */
 @Composable
 fun ExpressiveNativeTheme(
     darkTheme: Boolean,
-    dynamicColor: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
@@ -215,12 +224,10 @@ fun ExpressiveNativeTheme(
             }
         }
     }
-    val scheme = when {
-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        }
-        darkTheme -> DarkScheme
-        else -> LightScheme
+    val scheme = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+    } else {
+        if (darkTheme) DarkScheme else LightScheme
     }
     val curvePalette = if (darkTheme) DarkCurvePalette else LightCurvePalette
 

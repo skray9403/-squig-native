@@ -15,10 +15,10 @@ enum class ThemeMode {
 
 data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
-    val dynamicColor: Boolean = false,
     val smoothing: Float = 0.094f,
     val normalized: Boolean = true,
-    val enabledSourceIds: List<String> = SquigCatalogSources.defaultBrowsableIds
+    val enabledSourceIds: List<String> = SquigCatalogSources.defaultBrowsableIds,
+    val recentSearches: List<String> = emptyList()
 )
 
 object CurveStore {
@@ -42,12 +42,19 @@ object CurveStore {
                 .filter { it in validIds }
                 .distinct()
         }
+        val rawRecent = prefs.getString("recent_searches", "") ?: ""
+        val recentSearches = rawRecent.split("\n")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(6)
+
         return AppSettings(
             themeMode = themeMode,
-            dynamicColor = prefs.getBoolean("dynamic_color", false),
             smoothing = prefs.getFloat("smoothing", 0.094f).coerceIn(0f, 1f),
             normalized = prefs.getBoolean("normalized", true),
-            enabledSourceIds = enabledSourceIds
+            enabledSourceIds = enabledSourceIds,
+            recentSearches = recentSearches
         )
     }
 
@@ -55,10 +62,10 @@ object CurveStore {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
             .putString("theme_mode", settings.themeMode.name)
-            .putBoolean("dynamic_color", settings.dynamicColor)
             .putFloat("smoothing", settings.smoothing)
             .putBoolean("normalized", settings.normalized)
             .putString("enabled_sources", settings.enabledSourceIds.joinToString(","))
+            .putString("recent_searches", settings.recentSearches.take(6).joinToString("\n"))
             .apply()
     }
 
@@ -87,16 +94,26 @@ object CurveStore {
             curve.points.forEach { point ->
                 points.put(JSONArray().put(point.frequencyHz).put(point.db))
             }
-            array.put(
-                JSONObject()
-                    .put("id", curve.id)
-                    .put("name", curve.name)
-                    .put("kind", curve.kind.name)
-                    .put("visible", curve.visible)
-                    .put("source", curve.source)
-                    .put("synthetic", curve.synthetic)
-                    .put("points", points)
-            )
+            val obj = JSONObject()
+                .put("id", curve.id)
+                .put("name", curve.name)
+                .put("kind", curve.kind.name)
+                .put("visible", curve.visible)
+                .put("source", curve.source)
+                .put("synthetic", curve.synthetic)
+                .put("channelMode", curve.channelMode.name)
+                .put("points", points)
+            curve.leftPoints?.let { lp ->
+                val arr = JSONArray()
+                lp.forEach { arr.put(JSONArray().put(it.frequencyHz).put(it.db)) }
+                obj.put("leftPoints", arr)
+            }
+            curve.rightPoints?.let { rp ->
+                val arr = JSONArray()
+                rp.forEach { arr.put(JSONArray().put(it.frequencyHz).put(it.db)) }
+                obj.put("rightPoints", arr)
+            }
+            array.put(obj)
         }
         val file = File(context.filesDir, CURVES_FILE)
         val temp = File(context.filesDir, "$CURVES_FILE.tmp")
@@ -127,6 +144,23 @@ object CurveStore {
                     val kind = runCatching {
                         CurveKind.valueOf(item.optString("kind", "MEASUREMENT"))
                     }.getOrDefault(CurveKind.MEASUREMENT)
+                    fun parseOptPoints(key: String): List<ResponsePoint>? {
+                        val arr = item.optJSONArray(key) ?: return null
+                        val out = buildList {
+                            for (k in 0 until arr.length()) {
+                                val pair = arr.optJSONArray(k) ?: continue
+                                if (pair.length() >= 2) {
+                                    val f = pair.optDouble(0)
+                                    val db = pair.optDouble(1)
+                                    if (f.isFinite() && db.isFinite()) add(ResponsePoint(f, db))
+                                }
+                            }
+                        }
+                        return out.takeIf { it.size >= 2 }
+                    }
+                    val chMode = runCatching {
+                        ChannelMode.valueOf(item.optString("channelMode", ChannelMode.AVG.name))
+                    }.getOrDefault(ChannelMode.AVG)
                     add(
                         ResponseCurve(
                             id = item.optString("id"),
@@ -135,7 +169,10 @@ object CurveStore {
                             points = points,
                             visible = item.optBoolean("visible", true),
                             source = item.optString("source", "Local library"),
-                            synthetic = item.optBoolean("synthetic", false)
+                            synthetic = item.optBoolean("synthetic", false),
+                            leftPoints = parseOptPoints("leftPoints"),
+                            rightPoints = parseOptPoints("rightPoints"),
+                            channelMode = chMode
                         )
                     )
                 }

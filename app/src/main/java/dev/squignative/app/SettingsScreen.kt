@@ -3,8 +3,10 @@ package dev.squignative.app
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -29,7 +31,6 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -49,8 +50,6 @@ import androidx.compose.ui.unit.dp
 fun SettingsScreen(
     themeMode: ThemeMode,
     onThemeModeChange: (ThemeMode) -> Unit,
-    dynamicColor: Boolean,
-    onDynamicColorChange: (Boolean) -> Unit,
     enabledSourceIds: List<String>,
     onEnabledSourceIdsChange: (List<String>) -> Unit,
     repositoryStats: LocalRepositoryStats = LocalRepositoryStats(0, 0, 0),
@@ -61,7 +60,6 @@ fun SettingsScreen(
     var confirmClear by remember { mutableStateOf(false) }
     var confirmReset by remember { mutableStateOf(false) }
 
-    // Ordered list: enabled sources in exact priority order, followed by disabled browsable sources
     val browsableById = remember {
         SquigCatalogSources.all.filter { it.canBrowse }.associateBy { it.id }
     }
@@ -99,7 +97,7 @@ fun SettingsScreen(
                 navigationIcon = {
                     FilledTonalIconButton(
                         onClick = onBack,
-                        modifier = Modifier.padding(start = 8.dp),
+                        modifier = Modifier.padding(start = AppSpacing.sm),
                         colors = IconButtonDefaults.filledTonalIconButtonColors(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                             contentColor = MaterialTheme.colorScheme.onSurface
@@ -120,25 +118,25 @@ fun SettingsScreen(
                 .padding(padding)
                 .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp)
+                .padding(horizontal = AppSpacing.lg, vertical = AppSpacing.md),
+            verticalArrangement = Arrangement.spacedBy(AppSpacing.xl)
         ) {
-            // Section 1: Appearance
+            // Section 1: Appearance (System | Light | Dark — always Material 3 Expressive)
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
                     text = "Appearance",
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(start = 8.dp, bottom = 6.dp)
+                    modifier = Modifier.padding(start = AppSpacing.sm, bottom = 6.dp)
                 )
                 Surface(
-                    shape = groupedItemShape(0, 2),
+                    shape = groupedItemShape(0, 1),
                     color = MaterialTheme.colorScheme.surfaceContainerLow
                 ) {
                     SingleChoiceSegmentedButtonRow(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                            .padding(horizontal = 14.dp, vertical = 14.dp)
                     ) {
                         ThemeMode.entries.forEachIndexed { index, mode ->
                             SegmentedButton(
@@ -153,38 +151,11 @@ fun SettingsScreen(
                                     when (mode) {
                                         ThemeMode.SYSTEM -> "System"
                                         ThemeMode.LIGHT -> "Light"
-                                        ThemeMode.DARK -> "OLED Dark"
+                                        ThemeMode.DARK -> "Dark"
                                     }
                                 )
                             }
                         }
-                    }
-                }
-                Surface(
-                    shape = groupedItemShape(1, 2),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(end = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Text("Dynamic color", style = MaterialTheme.typography.bodyLarge)
-                            Text(
-                                "Use Android wallpaper system colors",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(checked = dynamicColor, onCheckedChange = onDynamicColorChange)
                     }
                 }
             }
@@ -194,7 +165,7 @@ fun SettingsScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 8.dp, end = 4.dp, bottom = 4.dp),
+                        .padding(start = AppSpacing.sm, end = AppSpacing.xs, bottom = AppSpacing.xs),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -213,7 +184,7 @@ fun SettingsScreen(
                     text = "Search scans enabled sources from #1 downward. Use arrows to reorder priority.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 8.dp, bottom = 6.dp)
+                    modifier = Modifier.padding(start = AppSpacing.sm, bottom = 6.dp)
                 )
                 orderedSources.forEachIndexed { index, source ->
                     val enabledIdx = enabledSourceIds.indexOf(source.id)
@@ -226,7 +197,7 @@ fun SettingsScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Checkbox(
@@ -288,7 +259,7 @@ fun SettingsScreen(
                     text = "Offline repository",
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(start = 8.dp, bottom = 6.dp)
+                    modifier = Modifier.padding(start = AppSpacing.sm, bottom = 6.dp)
                 )
                 Surface(
                     shape = groupedItemShape(0, 1),
@@ -297,7 +268,7 @@ fun SettingsScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(16.dp),
+                            .padding(AppSpacing.lg),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
@@ -326,7 +297,7 @@ fun SettingsScreen(
                     text = "Curve library",
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(start = 8.dp, bottom = 6.dp)
+                    modifier = Modifier.padding(start = AppSpacing.sm, bottom = 6.dp)
                 )
                 Surface(
                     shape = groupedItemShape(0, 1),
@@ -335,7 +306,7 @@ fun SettingsScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(16.dp),
+                            .padding(AppSpacing.lg),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
@@ -356,6 +327,8 @@ fun SettingsScreen(
                     }
                 }
             }
+
+            Spacer(Modifier.height(AppSpacing.xxxl))
         }
     }
 
