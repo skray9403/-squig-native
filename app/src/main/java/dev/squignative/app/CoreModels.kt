@@ -28,6 +28,27 @@ data class ResponsePoint(
     val db: Double
 )
 
+enum class RigFamily(val label: String, val shortBadge: String) {
+    IEC_711("IEC 60318-4 (711)", "711"),
+    GRAS_OE("GRAS Over-Ear (KB5000)", "GRAS"),
+    BK_5128("B&K Type 5128", "5128"),
+    HMS_II_3("HEAD HMS II.3", "HMS II.3"),
+    UNKNOWN("Unspecified rig", "Rig ?");
+
+    companion object {
+        fun inferFromSource(source: String): RigFamily {
+            val s = source.lowercase()
+            return when {
+                "5128" in s || "4620" in s -> BK_5128
+                "hms" in s || "innerfidelity" in s || ("rtings" in s && "5128" !in s) -> HMS_II_3
+                "headphones" in s || "over-ear" in s || "gras" in s || "kuulokenurkka" in s -> GRAS_OE
+                "squiglink" in s || "711" in s || "oratory1990 · iem" in s || "target · " in s -> IEC_711
+                else -> UNKNOWN
+            }
+        }
+    }
+}
+
 enum class ChannelMode(val shortLabel: String) {
     AVG("L+R"),
     LEFT("L"),
@@ -50,7 +71,9 @@ data class ResponseCurve(
     val synthetic: Boolean = false,
     val leftPoints: List<ResponsePoint>? = null,
     val rightPoints: List<ResponsePoint>? = null,
-    val channelMode: ChannelMode = ChannelMode.AVG
+    val channelMode: ChannelMode = ChannelMode.AVG,
+    val rigFamily: RigFamily = RigFamily.inferFromSource(source),
+    val rigLabel: String = ""
 ) {
     val hasStereoChannels: Boolean
         get() = !leftPoints.isNullOrEmpty() && !rightPoints.isNullOrEmpty()

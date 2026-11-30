@@ -99,9 +99,13 @@ data class SquigCatalogSource(
     val kind: CatalogKind = CatalogKind.IEM,
     val dataDirectory: String = "data/",
     val cataloguePath: String? = "data/phone_book.json",
-    val description: String = ""
+    val description: String = "",
+    val rigFamily: RigFamily = RigFamily.IEC_711,
+    val rigLabel: String = rigFamily.label,
+    val autoEqGitHubPath: String? = null
 ) {
-    val canBrowse: Boolean get() = cataloguePath != null
+    val canBrowse: Boolean get() = cataloguePath != null || autoEqGitHubPath != null
+    val isAutoEqGitHub: Boolean get() = autoEqGitHubPath != null
     val measurementDirectories: List<String>
         get() = listOf(dataDirectory + "phones/", dataDirectory).distinct()
     val targetDirectories: List<String>
@@ -122,29 +126,43 @@ data class SquigTargetEntry(
 )
 
 object SquigCatalogSources {
+    private const val AUTOEQ_RAW_BASE = "https://raw.githubusercontent.com/jaakkopasanen/AutoEq/master/"
+
     val all = listOf(
-        SquigCatalogSource("super-review", "Super* Review · IEM", "https://squig.link/", description = "Super* Review measurement database"),
-        SquigCatalogSource("audio-store", "The Audio Store", "https://theaudiostore.squig.link/", description = "The Audio Store measurements"),
-        SquigCatalogSource("audio-discourse-iem", "Audio Discourse · IEM", "https://iems.audiodiscourse.com/", description = "Community IEM database"),
-        SquigCatalogSource("bad-guy", "Bad Guy / HBB", "https://hbb.squig.link/", description = "Hawaii Bad Boy measurements"),
-        SquigCatalogSource("precogvision", "Precogvision", "https://precog.squig.link/", description = "Precogvision measurements"),
-        SquigCatalogSource("rikudou", "Rikudou Goku", "https://rg.squig.link/", description = "Rikudou Goku measurements"),
-        SquigCatalogSource("eplv", "EPLV", "https://eplv.squig.link/", description = "Independent Squiglink instance"),
-        SquigCatalogSource("bedrock", "Bedrock Reviews", "https://bedrock.squig.link/", description = "Bedrock Reviews measurements"),
-        SquigCatalogSource("regancipher", "Regan Cipher", "https://regancipher.squig.link/", description = "Wireless and IEM measurements"),
-        SquigCatalogSource("vortex", "Vortex Reviews", "https://vortex.squig.link/", description = "Vortex Reviews measurements"),
-        SquigCatalogSource("techiefelix", "TechieFelixLP", "https://techiefelixlp.squig.link/", description = "Independent Squiglink instance"),
-        SquigCatalogSource("suporsalad", "SupOrSalad", "https://suporsalad.squig.link/", description = "Independent Squiglink instance"),
-        SquigCatalogSource("super-review-hp", "Super* Review · Headphones", "https://squig.link/", CatalogKind.HEADPHONE, "data_hp/", "data_hp/phone_book.json", "Super* Review headphone measurements"),
-        SquigCatalogSource("audio-discourse-hp", "Audio Discourse · Headphones", "https://headphones.audiodiscourse.com/", CatalogKind.HEADPHONE, "data/", "data/phone_book.json", "Community headphone database"),
-        SquigCatalogSource("crinacle", "Crinacle · In-Ear Fidelity model list", "https://crinacle.com/graphs/iems/", cataloguePath = null, description = "Measurement list is not exposed through the standard Squiglink catalogue format."),
-        SquigCatalogSource("crinacle-5128", "Crinacle · 5128 graph tool", "https://graph.hangout.audio/iem/5128/", cataloguePath = null, description = "Crinacle's graph tool using the B&K Type 5128 simulator."),
-        SquigCatalogSource("crinacle-711", "Crinacle · 711 graph tool", "https://graph.hangout.audio/iem/711/", cataloguePath = null, description = "Crinacle's graph tool using the IEC 60318-4 711 coupler."),
-        SquigCatalogSource("banbeucmas", "Banbeucmas", "https://banbeu.com/graph/tool/", cataloguePath = null, description = "External graph database"),
-        SquigCatalogSource("hypethesonics", "HypetheSonics", "https://www.hypethesonics.com/iemdbc/", cataloguePath = null, description = "External IEM database")
+        SquigCatalogSource("super-review", "Super* Review · IEM", "https://squig.link/", description = "Super* Review IEM database · IEC 711", rigFamily = RigFamily.IEC_711),
+        SquigCatalogSource("audio-store", "The Audio Store", "https://theaudiostore.squig.link/", description = "The Audio Store measurements · IEC 711", rigFamily = RigFamily.IEC_711),
+        SquigCatalogSource("audio-discourse-iem", "Audio Discourse · IEM", "https://iems.audiodiscourse.com/", description = "Community IEM database · IEC 711", rigFamily = RigFamily.IEC_711),
+        SquigCatalogSource("bad-guy", "Bad Guy / HBB", "https://hbb.squig.link/", description = "Hawaii Bad Boy measurements · IEC 711", rigFamily = RigFamily.IEC_711),
+        SquigCatalogSource("precogvision", "Precogvision", "https://precog.squig.link/", description = "Precogvision measurements · IEC 711", rigFamily = RigFamily.IEC_711),
+        SquigCatalogSource("rikudou", "Rikudou Goku", "https://rg.squig.link/", description = "Rikudou Goku measurements · IEC 711", rigFamily = RigFamily.IEC_711),
+        SquigCatalogSource("eplv", "EPLV", "https://eplv.squig.link/", description = "Independent Squiglink instance · IEC 711", rigFamily = RigFamily.IEC_711),
+        SquigCatalogSource("bedrock", "Bedrock Reviews", "https://bedrock.squig.link/", description = "Bedrock Reviews measurements · IEC 711", rigFamily = RigFamily.IEC_711),
+        SquigCatalogSource("regancipher", "Regan Cipher", "https://regancipher.squig.link/", description = "Wireless and IEM measurements · IEC 711", rigFamily = RigFamily.IEC_711),
+        SquigCatalogSource("vortex", "Vortex Reviews", "https://vortex.squig.link/", description = "Vortex Reviews measurements · IEC 711", rigFamily = RigFamily.IEC_711),
+        SquigCatalogSource("techiefelix", "TechieFelixLP", "https://techiefelixlp.squig.link/", description = "Independent Squiglink instance · IEC 711", rigFamily = RigFamily.IEC_711),
+        SquigCatalogSource("suporsalad", "SupOrSalad", "https://suporsalad.squig.link/", description = "Independent Squiglink instance · IEC 711", rigFamily = RigFamily.IEC_711),
+        SquigCatalogSource("super-review-hp", "Super* Review · Headphones", "https://squig.link/", CatalogKind.HEADPHONE, "data_hp/", "data_hp/phone_book.json", "Super* Review headphone measurements · GRAS", rigFamily = RigFamily.GRAS_OE),
+        SquigCatalogSource("audio-discourse-hp", "Audio Discourse · Headphones", "https://headphones.audiodiscourse.com/", CatalogKind.HEADPHONE, "data/", "data/phone_book.json", "Community headphone database · GRAS", rigFamily = RigFamily.GRAS_OE),
+        // AutoEq GitHub Headphone & IEM Repositories (RTINGS, oratory1990, Kuulokenurkka, InnerFidelity)
+        SquigCatalogSource("oratory1990-hp", "oratory1990 · Headphones", AUTOEQ_RAW_BASE, CatalogKind.HEADPHONE, cataloguePath = null, description = "520+ over-ear measurements · GRAS 45BC-10", rigFamily = RigFamily.GRAS_OE, rigLabel = "GRAS 45BC-10 (KB5000)", autoEqGitHubPath = "measurements/oratory1990/data/over-ear"),
+        SquigCatalogSource("rtings-5128-hp", "RTINGS · Headphones (5128)", AUTOEQ_RAW_BASE, CatalogKind.HEADPHONE, cataloguePath = null, description = "RTINGS modern headphone tests · B&K Type 5128", rigFamily = RigFamily.BK_5128, rigLabel = "B&K Type 5128-B", autoEqGitHubPath = "measurements/Rtings/data/over-ear/Bruel & Kjaer 5128"),
+        SquigCatalogSource("rtings-hms-hp", "RTINGS · Headphones (HMS II.3)", AUTOEQ_RAW_BASE, CatalogKind.HEADPHONE, cataloguePath = null, description = "RTINGS legacy headphone database · HMS II.3", rigFamily = RigFamily.HMS_II_3, rigLabel = "HEAD HMS II.3", autoEqGitHubPath = "measurements/Rtings/data/over-ear/HMS II.3"),
+        SquigCatalogSource("kuulokenurkka-hp", "Kuulokenurkka · Headphones", AUTOEQ_RAW_BASE, CatalogKind.HEADPHONE, cataloguePath = null, description = "260+ over-ear measurements · GRAS", rigFamily = RigFamily.GRAS_OE, rigLabel = "GRAS Over-Ear", autoEqGitHubPath = "measurements/Kuulokenurkka/data/over-ear"),
+        SquigCatalogSource("innerfidelity-hp", "InnerFidelity · Headphones", AUTOEQ_RAW_BASE, CatalogKind.HEADPHONE, cataloguePath = null, description = "610+ classic headphone measurements · HMS II.3", rigFamily = RigFamily.HMS_II_3, rigLabel = "HEAD HMS II.3", autoEqGitHubPath = "measurements/Innerfidelity/data/over-ear"),
+        SquigCatalogSource("oratory1990-iem", "oratory1990 · IEM", AUTOEQ_RAW_BASE, CatalogKind.IEM, cataloguePath = null, description = "oratory1990 IEM database · IEC 711", rigFamily = RigFamily.IEC_711, rigLabel = "IEC 60318-4 (711)", autoEqGitHubPath = "measurements/oratory1990/data/in-ear"),
+        // External browser-only links
+        SquigCatalogSource("crinacle", "Crinacle · In-Ear Fidelity model list", "https://crinacle.com/graphs/iems/", cataloguePath = null, description = "Measurement list is not exposed through the standard Squiglink catalogue format.", rigFamily = RigFamily.IEC_711),
+        SquigCatalogSource("crinacle-5128", "Crinacle · 5128 graph tool", "https://graph.hangout.audio/iem/5128/", cataloguePath = null, description = "Crinacle's graph tool using the B&K Type 5128 simulator.", rigFamily = RigFamily.BK_5128),
+        SquigCatalogSource("crinacle-711", "Crinacle · 711 graph tool", "https://graph.hangout.audio/iem/711/", cataloguePath = null, description = "Crinacle's graph tool using the IEC 60318-4 711 coupler.", rigFamily = RigFamily.IEC_711),
+        SquigCatalogSource("banbeucmas", "Banbeucmas", "https://banbeu.com/graph/tool/", cataloguePath = null, description = "External graph database", rigFamily = RigFamily.IEC_711),
+        SquigCatalogSource("hypethesonics", "HypetheSonics", "https://www.hypethesonics.com/iemdbc/", cataloguePath = null, description = "External IEM database", rigFamily = RigFamily.BK_5128)
     )
     val defaultBrowsableIds: List<String> = all.filter { it.canBrowse }.map { it.id }
     fun byId(id: String): SquigCatalogSource? = all.firstOrNull { it.id == id }
+    fun forRigFamily(rigFamily: RigFamily, preferredIds: List<String>): List<SquigCatalogSource> {
+        val ordered = preferredIds.mapNotNull(::byId) + all.filter { it.canBrowse && it.id !in preferredIds }
+        return ordered.distinctBy { it.id }.filter { it.canBrowse && it.rigFamily == rigFamily }
+    }
 }
 
 object SquigCatalogRepository {
@@ -159,10 +177,52 @@ object SquigCatalogRepository {
 
     fun loadCachedCatalogue(context: Context, source: SquigCatalogSource): List<SquigCatalogEntry> {
         val raw = SquigLocalRepository.cachedCatalogue(context, source.id) ?: return emptyList()
-        return parseCatalogue(source, raw)
+        return if (source.isAutoEqGitHub) parseAutoEqGitHubCatalogue(source, raw) else parseCatalogue(source, raw)
+    }
+
+    private fun autoEqTargetsForRig(source: SquigCatalogSource): List<SquigTargetEntry> {
+        val files = when (source.rigFamily) {
+            RigFamily.BK_5128 -> listOf(
+                "Diffuse field 5128 -1dB per octave.csv",
+                "Diffuse field 5128.csv",
+                "JM-1 with Harman filters.csv",
+                "LMG 5128 0.6.csv"
+            )
+            RigFamily.GRAS_OE -> listOf(
+                "Harman over-ear 2018.csv",
+                "Harman over-ear 2018 without bass.csv",
+                "Diffuse field GRAS KEMAR.csv"
+            )
+            RigFamily.HMS_II_3 -> listOf(
+                "Rtings Harman over-ear 2018.csv",
+                "Rtings original.csv",
+                "Innerfidelity Harman over-ear 2018.csv",
+                "HMS II.3 Harman over-ear 2018 without bass.csv"
+            )
+            else -> listOf(
+                "Harman in-ear 2019.csv",
+                "AutoEq in-ear.csv",
+                "Harman in-ear 2017-2.csv"
+            )
+        }
+        return files.map { f -> SquigTargetEntry(f.removeSuffix(".csv"), "targets/$f", source.id) }
     }
 
     fun refreshCatalogue(context: Context, source: SquigCatalogSource): List<SquigCatalogEntry> {
+        if (source.autoEqGitHubPath != null) {
+            val apiUrl = "https://api.github.com/repos/jaakkopasanen/AutoEq/contents/" + encodePath(source.autoEqGitHubPath)
+            val fresh = fetchText(apiUrl)
+            if (fresh != null) {
+                val parsed = parseAutoEqGitHubCatalogue(source, fresh)
+                if (parsed.isNotEmpty()) {
+                    SquigLocalRepository.saveCatalogue(context, source.id, fresh)
+                    return parsed
+                }
+            }
+            val cached = loadCachedCatalogue(context, source)
+            if (cached.isNotEmpty()) return cached
+            throw IllegalStateException("Could not download AutoEq catalogue from ${source.name}.")
+        }
         val path = source.cataloguePath ?: throw IllegalArgumentException("This source opens as an external catalogue.")
         val url = source.baseUrl.trimEnd('/') + "/" + path
         val fresh = fetchText(url)
@@ -176,12 +236,28 @@ object SquigCatalogRepository {
         throw IllegalStateException("Could not download the catalogue from ${source.name}; the site may block direct catalogue access.")
     }
 
+    private fun parseAutoEqGitHubCatalogue(source: SquigCatalogSource, json: String): List<SquigCatalogEntry> {
+        val arr = runCatching { JSONArray(json) }.getOrNull() ?: return emptyList()
+        val entries = mutableListOf<SquigCatalogEntry>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val name = obj.optString("name")
+            if (!name.endsWith(".csv", ignoreCase = true)) continue
+            val model = name.removeSuffix(".csv")
+            entries += SquigCatalogEntry(brand = "", model = model, fileName = name, sourceId = source.id)
+        }
+        return entries.sortedBy { it.model.lowercase() }
+    }
+
     fun loadCachedTargets(context: Context, source: SquigCatalogSource): List<SquigTargetEntry> {
         val raw = SquigLocalRepository.cachedCatalogue(context, "${source.id}-targets") ?: return emptyList()
         return parseTargets(source, raw)
     }
 
     fun refreshTargets(context: Context, source: SquigCatalogSource): List<SquigTargetEntry> {
+        if (source.isAutoEqGitHub) {
+            return autoEqTargetsForRig(source)
+        }
         val config = fetchText(source.baseUrl.trimEnd('/') + "/config.js")
             ?: fetchText(source.baseUrl.trimEnd('/') + "/config_hp.js")
             ?: ""
@@ -217,6 +293,28 @@ object SquigCatalogRepository {
     }
 
     fun loadMeasurement(context: Context, source: SquigCatalogSource, entry: SquigCatalogEntry): List<ResponseCurve> {
+        if (source.autoEqGitHubPath != null) {
+            val baseName = entry.fileName.removeSuffix(".csv")
+            val cached = SquigLocalRepository.readAsset(context, source.id, "measurement", baseName, "S")
+            val body = cached ?: run {
+                val url = source.baseUrl.trimEnd('/') + "/" + encodePath(source.autoEqGitHubPath + "/" + entry.fileName)
+                val text = fetchText(url) ?: throw IllegalStateException("Could not download ${entry.model} from ${source.name}.")
+                if (ResponseParser.parse(text).size < 2) throw IllegalStateException("Invalid CSV for ${entry.model}.")
+                SquigLocalRepository.saveAsset(context, source.id, "measurement", entry.brand, entry.model, baseName, "S", text)
+                text
+            }
+            val pts = ResponseParser.parse(body)
+            return listOf(
+                ResponseCurve(
+                    name = entry.model,
+                    kind = CurveKind.MEASUREMENT,
+                    points = pts,
+                    source = "AutoEq · ${source.name}",
+                    rigFamily = source.rigFamily,
+                    rigLabel = source.rigLabel
+                )
+            )
+        }
         val leftText = loadMeasurementText(context, source, entry, "L")
         val rightText = loadMeasurementText(context, source, entry, "R")
         val leftPts = leftText?.let { ResponseParser.parse(it) }?.takeIf { it.size >= 2 }
@@ -231,6 +329,8 @@ object SquigCatalogRepository {
                     kind = CurveKind.MEASUREMENT,
                     points = avgPts,
                     source = "Squiglink · ${source.name}",
+                    rigFamily = source.rigFamily,
+                    rigLabel = source.rigLabel,
                     leftPoints = leftPts,
                     rightPoints = rightPts,
                     channelMode = ChannelMode.AVG
@@ -244,6 +344,8 @@ object SquigCatalogRepository {
                     kind = CurveKind.MEASUREMENT,
                     points = leftPts,
                     source = "Squiglink · ${source.name}",
+                    rigFamily = source.rigFamily,
+                    rigLabel = source.rigLabel,
                     leftPoints = leftPts,
                     channelMode = ChannelMode.LEFT
                 )
@@ -269,7 +371,9 @@ object SquigCatalogRepository {
                 name = baseTitle,
                 kind = CurveKind.MEASUREMENT,
                 points = singlePts,
-                source = "Squiglink · ${source.name}"
+                source = "Squiglink · ${source.name}",
+                rigFamily = source.rigFamily,
+                rigLabel = source.rigLabel
             )
         )
     }
@@ -293,7 +397,9 @@ object SquigCatalogRepository {
             name = entry.name,
             kind = CurveKind.TARGET,
             points = points,
-            source = "Target · ${source.name} · ${entry.fileName}"
+            source = "Target · ${source.name} · ${entry.fileName}",
+            rigFamily = source.rigFamily,
+            rigLabel = source.rigLabel
         )
     }
 
@@ -306,6 +412,80 @@ object SquigCatalogRepository {
 
     fun isTargetDownloaded(context: Context, source: SquigCatalogSource, entry: SquigTargetEntry): Boolean =
         SquigLocalRepository.hasAsset(context, source.id, "target", entry.fileName, "T")
+
+    data class RigOnlineMatch(
+        val title: String,
+        val subtitle: String,
+        val isTarget: Boolean,
+        val source: SquigCatalogSource,
+        val targetEntry: SquigTargetEntry? = null,
+        val deviceEntry: SquigCatalogEntry? = null
+    )
+
+    /**
+     * Searches online strictly within sources sharing the requested RigFamily.
+     * Always returns rig-matched Targets first, followed by matching devices/headphones.
+     */
+    fun searchRigMatchedOnline(
+        context: Context,
+        rigFamily: RigFamily,
+        preferredSourceIds: List<String>,
+        query: String = ""
+    ): List<RigOnlineMatch> {
+        val sources = SquigCatalogSources.forRigFamily(rigFamily, preferredSourceIds)
+        if (sources.isEmpty()) return emptyList()
+        val matches = mutableListOf<RigOnlineMatch>()
+        val seenTargets = mutableSetOf<String>()
+
+        // 1. Gather rig-matched targets (prefer AutoEq canonical rig targets first, then Squiglink targets)
+        val targetSources = sources.sortedByDescending { it.isAutoEqGitHub }.take(3)
+        for (src in targetSources) {
+            val targets = runCatching {
+                loadCachedTargets(context, src).ifEmpty { refreshTargets(context, src) }
+            }.getOrDefault(emptyList())
+            for (t in targets) {
+                if (query.isNotBlank() && !t.name.contains(query, ignoreCase = true)) continue
+                if (seenTargets.add(t.name.lowercase())) {
+                    matches += RigOnlineMatch(
+                        title = t.name,
+                        subtitle = "Target · ${src.name} · ${src.rigFamily.shortBadge}",
+                        isTarget = true,
+                        source = src,
+                        targetEntry = t
+                    )
+                }
+            }
+            if (matches.size >= 6) break
+        }
+
+        // 2. If user typed a device query (or we want sample reference devices), search rig-matched catalogues
+        val tokens = query.trim().lowercase().split(" ").filter { it.isNotBlank() }
+        for (src in sources.take(4)) {
+            val cat = runCatching {
+                loadCachedCatalogue(context, src).ifEmpty { refreshCatalogue(context, src) }
+            }.getOrDefault(emptyList())
+            val filtered = if (tokens.isEmpty()) {
+                cat.take(6)
+            } else {
+                cat.filter { entry ->
+                    val hay = "${entry.brand} ${entry.model}".lowercase()
+                    tokens.all { tok -> hay.contains(tok) }
+                }.take(8)
+            }
+            for (e in filtered) {
+                val label = "${e.brand} ${e.model}".trim()
+                matches += RigOnlineMatch(
+                    title = label,
+                    subtitle = "${src.name} · ${src.rigFamily.shortBadge}",
+                    isTarget = false,
+                    source = src,
+                    deviceEntry = e
+                )
+            }
+            if (matches.size >= 18) break
+        }
+        return matches
+    }
 
     private fun parseCatalogue(source: SquigCatalogSource, json: String): List<SquigCatalogEntry> {
         val brands = JSONArray(json)

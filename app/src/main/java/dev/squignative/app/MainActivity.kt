@@ -556,6 +556,8 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
                                                 onSelectTargetId = { selectedEqTargetId = it },
                                                 externalCopyTrigger = copyEqTrigger,
                                                 bottomPadding = unifiedBottomClearance,
+                                                enabledSourceIds = settings.enabledSourceIds,
+                                                onAddCurve = { addCurve(it, autoLimitVisibleToLastTwo = false) },
                                                 onOpenDsp = { tabIndex = 1 },
                                                 onShowMessage = ::showMessage,
                                                 onFabCollapseChange = { isFabCollapsed = it }

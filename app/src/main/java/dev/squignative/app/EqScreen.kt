@@ -6,6 +6,13 @@ import android.content.Context
 import androidx.compose.runtime.collectAsState
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Verified
+import androidx.compose.material3.LinearProgressIndicator
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyRow
@@ -119,6 +126,8 @@ fun EqScreen(
     onSelectTargetId: (String?) -> Unit,
     externalCopyTrigger: Int = 0,
     bottomPadding: Dp = 96.dp,
+    enabledSourceIds: List<String> = SquigCatalogSources.defaultBrowsableIds,
+    onAddCurve: (ResponseCurve) -> Unit = {},
     onOpenDsp: () -> Unit = {},
     onShowMessage: (String) -> Unit,
     onFabCollapseChange: (Boolean) -> Unit = {}
@@ -239,6 +248,39 @@ fun EqScreen(
     }
     val targetCurve = remember(rawTargetCurve, targetChannel) {
         rawTargetCurve?.copy(channelMode = targetChannel)
+    }
+
+    var rigMatchOnly by remember { mutableStateOf(false) }
+    var showOnlineRigSearch by remember { mutableStateOf(false) }
+    var rigSearchQuery by remember { mutableStateOf("") }
+    var rigOnlineMatches by remember { mutableStateOf<List<SquigCatalogRepository.RigOnlineMatch>>(emptyList()) }
+    var rigSearchLoading by remember { mutableStateOf(false) }
+    var rigDownloadingKey by remember { mutableStateOf<String?>(null) }
+
+    val sourceRig = sourceCurve?.rigFamily ?: RigFamily.UNKNOWN
+    val targetRig = targetCurve?.rigFamily ?: RigFamily.UNKNOWN
+    val rigMatchedLocalCurves = remember(curves, sourceCurve?.id, sourceRig) {
+        if (sourceRig == RigFamily.UNKNOWN) curves.filter { it.id != sourceCurve?.id }
+        else curves.filter { it.id != sourceCurve?.id && it.rigFamily == sourceRig }
+    }
+    val matchDropdownCurves = if (rigMatchOnly && sourceRig != RigFamily.UNKNOWN) rigMatchedLocalCurves else curves
+
+    fun triggerOnlineRigSearch(queryText: String = rigSearchQuery) {
+        if (sourceRig == RigFamily.UNKNOWN) {
+            onShowMessage("Selected curve has no known rig family.")
+            return
+        }
+        showOnlineRigSearch = true
+        rigSearchLoading = true
+        scope.launch {
+            val found = withContext(Dispatchers.IO) {
+                runCatching {
+                    SquigCatalogRepository.searchRigMatchedOnline(context, sourceRig, enabledSourceIds, queryText)
+                }.getOrDefault(emptyList())
+            }
+            rigOnlineMatches = found
+            rigSearchLoading = false
+        }
     }
 
     var solvedResult by remember { mutableStateOf<PeqResult?>(null) }
@@ -497,26 +539,37 @@ fun EqScreen(
                     expanded = targetExpanded,
                     onDismissRequest = { targetExpanded = false }
                 ) {
-                    curves.forEach { item ->
+                    if (matchDropdownCurves.isEmpty() && rigMatchOnly) {
                         DropdownMenuItem(
-                            text = {
-                                Column {
-                                    Text(item.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(
-                                        text = if (item.kind == CurveKind.TARGET) "Target" else item.source,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            },
+                            text = { Text("No local ${sourceRig.shortBadge} curves · Tap to search online") },
                             onClick = {
-                                if (item.id == sourceCurve?.id) onSelectMeasurementId(targetCurve?.id)
-                                onSelectTargetId(item.id)
                                 targetExpanded = false
+                                triggerOnlineRigSearch("")
                             }
                         )
+                    } else {
+                        matchDropdownCurves.forEach { item ->
+                            DropdownMenuItem(
+                                text = {
+                                    Column {
+                                        Text(item.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        val rigTag = if (item.rigFamily != RigFamily.UNKNOWN) " · ${item.rigFamily.shortBadge}" else ""
+                                        Text(
+                                            text = (if (item.kind == CurveKind.TARGET) "Target" else item.source) + rigTag,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                },
+                                onClick = {
+                                    if (item.id == sourceCurve?.id) onSelectMeasurementId(targetCurve?.id)
+                                    onSelectTargetId(item.id)
+                                    targetExpanded = false
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -534,13 +587,97 @@ fun EqScreen(
         }
 
         if (sourceCurve != null && targetCurve != null) {
-            if (sourceCurve.hasStereoChannels || targetCurve.hasStereoChannels) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (sourceCurve.hasStereoChannels) {
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (sourceRig != RigFamily.UNKNOWN) {
+                    item {
+                        Surface(
+                            onClick = {
+                                val next = !rigMatchOnly
+                                rigMatchOnly = next
+                                if (next) {
+                                    if (rigMatchedLocalCurves.isNotEmpty()) {
+                                        if (targetRig != sourceRig) {
+                                            onSelectTargetId(rigMatchedLocalCurves.first().id)
+                                        }
+                                        onShowMessage("Filtered to ${sourceRig.shortBadge} rig (${rigMatchedLocalCurves.size} local)")
+                                    } else {
+                                        onShowMessage("No local ${sourceRig.shortBadge} matches — searching online…")
+                                        triggerOnlineRigSearch("")
+                                    }
+                                } else {
+                                    showOnlineRigSearch = false
+                                }
+                            },
+                            shape = CircleShape,
+                            color = if (rigMatchOnly) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Verified,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp),
+                                    tint = if (rigMatchOnly) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = "Rig match · ${sourceRig.shortBadge}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (rigMatchOnly) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                    if (rigMatchOnly) {
+                        item {
+                            Surface(
+                                onClick = { triggerOnlineRigSearch(rigSearchQuery) },
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.secondaryContainer
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Public,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(15.dp),
+                                        tint = MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
+                                    Text(
+                                        text = "Search ${sourceRig.shortBadge} online",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
+                                }
+                            }
+                        }
+                    } else if (targetRig != RigFamily.UNKNOWN && targetRig != sourceRig) {
+                        item {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.errorContainer
+                            ) {
+                                Text(
+                                    text = "Rig mismatch: ${sourceRig.shortBadge} vs ${targetRig.shortBadge}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                if (sourceCurve.hasStereoChannels) {
+                    item {
                         Surface(
                             onClick = { sourceChannel = sourceChannel.next() },
                             shape = CircleShape,
@@ -554,7 +691,9 @@ fun EqScreen(
                             )
                         }
                     }
-                    if (targetCurve.hasStereoChannels) {
+                }
+                if (targetCurve.hasStereoChannels) {
+                    item {
                         Surface(
                             onClick = { targetChannel = targetChannel.next() },
                             shape = CircleShape,
@@ -566,6 +705,129 @@ fun EqScreen(
                                 color = MaterialTheme.colorScheme.onSecondaryContainer,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                             )
+                        }
+                    }
+                }
+            }
+
+            // Inline online rig-matched search panel (auto-opens when Rig Match finds nothing locally)
+            AnimatedVisibility(visible = showOnlineRigSearch && sourceRig != RigFamily.UNKNOWN) {
+                Surface(
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Online ${sourceRig.shortBadge} matches",
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                Text(
+                                    text = "Filtered strictly to ${sourceRig.label} sources",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            IconButton(
+                                onClick = { showOnlineRigSearch = false },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Close online rig search", modifier = Modifier.size(18.dp))
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TextField(
+                                value = rigSearchQuery,
+                                onValueChange = { rigSearchQuery = it },
+                                singleLine = true,
+                                placeholder = { Text("Search ${sourceRig.shortBadge} target or model") },
+                                shape = CircleShape,
+                                colors = tonalFieldColors,
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilledTonalIconButton(
+                                onClick = { triggerOnlineRigSearch(rigSearchQuery) }
+                            ) {
+                                Icon(Icons.Rounded.Search, contentDescription = "Search online")
+                            }
+                        }
+
+                        if (rigSearchLoading) {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        } else if (rigOnlineMatches.isEmpty()) {
+                            Text(
+                                text = "No online ${sourceRig.shortBadge} matches found for that query.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            rigOnlineMatches.take(8).forEach { match ->
+                                val key = "${match.source.id}:${match.title}"
+                                Surface(
+                                    shape = MaterialTheme.shapes.small,
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(match.title, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(match.subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        FilledTonalButton(
+                                            onClick = {
+                                                rigDownloadingKey = key
+                                                scope.launch {
+                                                    val downloaded = withContext(Dispatchers.IO) {
+                                                        runCatching {
+                                                            if (match.isTarget && match.targetEntry != null) {
+                                                                SquigCatalogRepository.loadTarget(context, match.source, match.targetEntry)
+                                                            } else if (match.deviceEntry != null) {
+                                                                SquigCatalogRepository.loadMeasurement(context, match.source, match.deviceEntry).firstOrNull()
+                                                            } else null
+                                                        }.getOrNull()
+                                                    }
+                                                    rigDownloadingKey = null
+                                                    if (downloaded != null) {
+                                                        onAddCurve(downloaded)
+                                                        onSelectTargetId(downloaded.id)
+                                                        showOnlineRigSearch = false
+                                                        onShowMessage("Loaded ${downloaded.name} (${downloaded.rigFamily.shortBadge})")
+                                                    } else {
+                                                        onShowMessage("Could not download ${match.title}.")
+                                                    }
+                                                }
+                                            },
+                                            enabled = rigDownloadingKey == null,
+                                            shape = CircleShape,
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                        ) {
+                                            Text(if (rigDownloadingKey == key) "…" else "+ Match")
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

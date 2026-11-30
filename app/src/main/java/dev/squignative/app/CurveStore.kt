@@ -34,13 +34,29 @@ object CurveStore {
         }.getOrDefault(ThemeMode.SYSTEM)
         val validIds = SquigCatalogSources.defaultBrowsableIds.toSet()
         val rawSources = prefs.getString("enabled_sources", null)
+        val knownRaw = prefs.getString("known_sources_v2", null)
+        val knownSet = knownRaw?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet().orEmpty()
         val enabledSourceIds = if (rawSources == null) {
             SquigCatalogSources.defaultBrowsableIds
         } else {
-            rawSources.split(",")
+            val saved = rawSources.split(",")
                 .map { it.trim() }
                 .filter { it in validIds }
                 .distinct()
+            val newlyAdded = SquigCatalogSources.defaultBrowsableIds.filter { it !in knownSet && it !in saved }
+            if (newlyAdded.isNotEmpty()) {
+                val merged = saved + newlyAdded
+                prefs.edit()
+                    .putString("enabled_sources", merged.joinToString(","))
+                    .putString("known_sources_v2", SquigCatalogSources.defaultBrowsableIds.joinToString(","))
+                    .apply()
+                merged
+            } else {
+                if (knownRaw == null) {
+                    prefs.edit().putString("known_sources_v2", SquigCatalogSources.defaultBrowsableIds.joinToString(",")).apply()
+                }
+                saved
+            }
         }
         val rawRecent = prefs.getString("recent_searches", "") ?: ""
         val recentSearches = rawRecent.split("\n")
@@ -102,6 +118,8 @@ object CurveStore {
                 .put("source", curve.source)
                 .put("synthetic", curve.synthetic)
                 .put("channelMode", curve.channelMode.name)
+                .put("rigFamily", curve.rigFamily.name)
+                .put("rigLabel", curve.rigLabel)
                 .put("points", points)
             curve.leftPoints?.let { lp ->
                 val arr = JSONArray()
@@ -172,7 +190,13 @@ object CurveStore {
                             synthetic = item.optBoolean("synthetic", false),
                             leftPoints = parseOptPoints("leftPoints"),
                             rightPoints = parseOptPoints("rightPoints"),
-                            channelMode = chMode
+                            channelMode = chMode,
+                            rigFamily = runCatching {
+                                val rawRig = item.optString("rigFamily", "")
+                                if (rawRig.isNotBlank()) RigFamily.valueOf(rawRig)
+                                else RigFamily.inferFromSource(item.optString("source", ""))
+                            }.getOrDefault(RigFamily.inferFromSource(item.optString("source", ""))),
+                            rigLabel = item.optString("rigLabel", "")
                         )
                     )
                 }
