@@ -35,6 +35,8 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.ShowChart
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -97,13 +99,14 @@ class MainActivity : ComponentActivity() {
 
 private enum class PrimaryTab(val title: String, val topBarTitle: String) {
     GRAPH("Graph", "Squig Native"),
-    TARGET("Target", "Target"),
+    DSP("DSP", "DSP & System EQ"),
     EQ("EQ", "EQ Studio")
 }
 
 private enum class OverlayRoute {
     NONE,
     ADD_CURVE,
+    TARGET_DESIGNER,
     SETTINGS
 }
 
@@ -145,6 +148,7 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
     var selectedEqTargetId by rememberSaveable { mutableStateOf<String?>(null) }
 
     var saveTargetTrigger by remember { mutableIntStateOf(0) }
+    var toggleDspTrigger by remember { mutableIntStateOf(0) }
     var copyEqTrigger by remember { mutableIntStateOf(0) }
 
     fun showMessage(message: String) {
@@ -296,7 +300,7 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
     val currentTab = PrimaryTab.entries[tabIndex]
     val (fabLabel, fabIcon, fabAction) = when (currentTab) {
         PrimaryTab.GRAPH -> Triple("Add curve", Icons.Rounded.Add) { overlayRoute = OverlayRoute.ADD_CURVE }
-        PrimaryTab.TARGET -> Triple("Save target", Icons.Rounded.Check) { saveTargetTrigger += 1 }
+        PrimaryTab.DSP -> Triple("Toggle System EQ", Icons.Rounded.GraphicEq) { toggleDspTrigger += 1 }
         PrimaryTab.EQ -> Triple("Copy PEQ", Icons.Rounded.ContentCopy) { copyEqTrigger += 1 }
     }
 
@@ -357,6 +361,79 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
                             }
                         )
                     }
+                    OverlayRoute.TARGET_DESIGNER -> {
+                        Scaffold(
+                            modifier = Modifier.fillMaxSize(),
+                            containerColor = MaterialTheme.colorScheme.background,
+                            topBar = {
+                                TopAppBar(
+                                    title = { Text("Target Designer", style = MaterialTheme.typography.headlineSmall) },
+                                    navigationIcon = {
+                                        FilledTonalIconButton(
+                                            onClick = { overlayRoute = OverlayRoute.NONE },
+                                            modifier = Modifier.padding(start = 8.dp),
+                                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                                contentColor = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        ) {
+                                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                                        }
+                                    },
+                                    actions = {
+                                        Surface(
+                                            onClick = { saveTargetTrigger += 1 },
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.padding(end = 12.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.Check,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.onPrimary
+                                                )
+                                                Text(
+                                                    "Save",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    color = MaterialTheme.colorScheme.onPrimary
+                                                )
+                                            }
+                                        }
+                                    },
+                                    colors = TopAppBarDefaults.topAppBarColors(
+                                        containerColor = MaterialTheme.colorScheme.background
+                                    )
+                                )
+                            }
+                        ) { tPad ->
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(top = tPad.calculateTopPadding())
+                            ) {
+                                TargetScreen(
+                                    referenceMeasurement = curves.firstOrNull {
+                                        it.kind == CurveKind.MEASUREMENT && it.visible
+                                    },
+                                    externalSaveTrigger = saveTargetTrigger,
+                                    onSaveTarget = {
+                                        saveTargetTrigger = 0
+                                        addCurve(it, autoLimitVisibleToLastTwo = false)
+                                        overlayRoute = OverlayRoute.NONE
+                                        tabIndex = 0
+                                        showMessage("Saved ${it.name}")
+                                    },
+                                    bottomPadding = navBarBottomInset + 24.dp,
+                                    onFabCollapseChange = {}
+                                )
+                            }
+                        }
+                    }
                     OverlayRoute.SETTINGS -> {
                         SettingsScreen(
                             themeMode = settings.themeMode,
@@ -395,6 +472,21 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
                                         )
                                     },
                                     actions = {
+                                        if (currentTab == PrimaryTab.GRAPH) {
+                                            Surface(
+                                                onClick = { overlayRoute = OverlayRoute.TARGET_DESIGNER },
+                                                shape = CircleShape,
+                                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                                modifier = Modifier.padding(end = 6.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Target",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+                                                )
+                                            }
+                                        }
                                         FilledTonalIconButton(
                                             onClick = { overlayRoute = OverlayRoute.SETTINGS },
                                             modifier = Modifier.padding(end = 10.dp),
@@ -450,18 +542,10 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
                                                 bottomPadding = unifiedBottomClearance,
                                                 onFabCollapseChange = { isFabCollapsed = it }
                                             )
-                                            PrimaryTab.TARGET -> TargetScreen(
-                                                referenceMeasurement = curves.firstOrNull {
-                                                    it.kind == CurveKind.MEASUREMENT && it.visible
-                                                },
-                                                externalSaveTrigger = saveTargetTrigger,
-                                                onSaveTarget = {
-                                                    saveTargetTrigger = 0
-                                                    addCurve(it, autoLimitVisibleToLastTwo = false)
-                                                    tabIndex = 0
-                                                    showMessage("Saved ${it.name}")
-                                                },
+                                            PrimaryTab.DSP -> DspScreen(
+                                                externalToggleTrigger = toggleDspTrigger,
                                                 bottomPadding = unifiedBottomClearance,
+                                                onShowMessage = ::showMessage,
                                                 onFabCollapseChange = { isFabCollapsed = it }
                                             )
                                             PrimaryTab.EQ -> EqScreen(
@@ -472,6 +556,7 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
                                                 onSelectTargetId = { selectedEqTargetId = it },
                                                 externalCopyTrigger = copyEqTrigger,
                                                 bottomPadding = unifiedBottomClearance,
+                                                onOpenDsp = { tabIndex = 1 },
                                                 onShowMessage = ::showMessage,
                                                 onFabCollapseChange = { isFabCollapsed = it }
                                             )
@@ -526,7 +611,7 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
                                 FloatingMorphingNavigationDock(
                                     destinations = listOf(
                                         MorphNavDestination("graph", "Graph", Icons.Filled.ShowChart),
-                                        MorphNavDestination("target", "Target", Icons.Filled.Tune),
+                                        MorphNavDestination("dsp", "DSP", Icons.Filled.Tune),
                                         MorphNavDestination("eq", "EQ", Icons.Filled.Equalizer)
                                     ),
                                     selectedIndex = tabIndex,

@@ -31,7 +31,7 @@ data class DspRackConfig(
     // Bass & Treble tone shelves
     val bassToneDb: Float = 0f,
     val trebleToneDb: Float = 0f,
-    // Automatic Preamp Attenuator + manual offset
+    // Automatic Preamp Attenuator + manual offset (-12..+12 dB)
     val autoPreampEnabled: Boolean = true,
     val manualPreampDb: Float = 0f,
     // Continuous ISO 226 Equal Loudness
@@ -80,11 +80,6 @@ object DspRackMath {
         return 0.0
     }
 
-    /**
-     * Smooth ISO 226-inspired equal-loudness compensation contour.
-     * Boosts sub-bass/bass and gentle air sparkle proportionally when listening
-     * below the user's reference volume threshold.
-     */
     fun equalLoudnessDbAt(freqHz: Double, config: DspRackConfig, volumePercent: Int): Double {
         if (!config.equalLoudnessEnabled) return 0.0
         val threshold = config.equalLoudnessThreshold.coerceIn(15, 100)
@@ -98,10 +93,6 @@ object DspRackMath {
         return lowBoost + highBoost
     }
 
-    /**
-     * Sums all non-AutoEQ spectral shaping layers at freqHz:
-     * Manual 9-band GEQ + Bass/Treble tone shelves + ISO 226 Equal Loudness + Natural Bass Tuner.
-     */
     fun extraGainDbAt(freqHz: Double, config: DspRackConfig, volumePercent: Int): Double {
         var total = 0.0
         if (config.graphicEqEnabled) {
@@ -139,6 +130,12 @@ object DspRackMath {
         return autoEq + extraGainDbAt(freqHz, config, volumePercent)
     }
 
+    /**
+     * Calculates smart input gain:
+     * - When Limiter is ON, caps automatic attenuation at -6 dB so earphones stay loud & punchy
+     *   while the limiter catches rare transient peaks at -0.5 dB.
+     * - Manual preamp offset supports -12 dB .. +12 dB for full volume matching.
+     */
     fun computeInputGainDb(
         profile: SavedEqProfile?,
         config: DspRackConfig,
@@ -150,8 +147,11 @@ object DspRackMath {
             val g = combinedBandGainDb(f, profile, config, volumePercent)
             if (g > maxPositive) maxPositive = g
         }
-        val autoAtten = if (config.autoPreampEnabled && maxPositive > 0.0) -maxPositive.toFloat() else 0f
-        return (autoAtten + config.manualPreampDb).coerceIn(-24f, 6f)
+        val maxAutoCut = if (config.limiterEnabled) 6.0 else 12.0
+        val autoAtten = if (config.autoPreampEnabled && maxPositive > 0.0) {
+            -maxPositive.coerceAtMost(maxAutoCut).toFloat()
+        } else 0f
+        return (autoAtten + config.manualPreampDb).coerceIn(-18f, 12f)
     }
 
     fun hasAnyActiveEffect(profile: SavedEqProfile?, config: DspRackConfig): Boolean {
@@ -163,6 +163,7 @@ object DspRackMath {
         if (config.bassTunerEnabled) return true
         if (config.reverbPreset != ReverbPresetOption.NONE) return true
         if (config.virtualizerEnabled) return true
+        if (kotlin.math.abs(config.manualPreampDb) > 0.05f) return true
         return false
     }
 }
@@ -187,7 +188,7 @@ object DspRackStore {
                 bassToneDb = o.optDouble("bassToneDb", 0.0).toFloat().coerceIn(-12f, 12f),
                 trebleToneDb = o.optDouble("trebleToneDb", 0.0).toFloat().coerceIn(-12f, 12f),
                 autoPreampEnabled = o.optBoolean("autoPreampEnabled", true),
-                manualPreampDb = o.optDouble("manualPreampDb", 0.0).toFloat().coerceIn(-12f, 6f),
+                manualPreampDb = o.optDouble("manualPreampDb", 0.0).toFloat().coerceIn(-12f, 12f),
                 equalLoudnessEnabled = o.optBoolean("equalLoudnessEnabled", false),
                 equalLoudnessThreshold = o.optInt("equalLoudnessThreshold", 65).coerceIn(15, 100),
                 equalLoudnessStrength = o.optDouble("equalLoudnessStrength", 0.7).toFloat().coerceIn(0f, 1f),

@@ -16,6 +16,8 @@ import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -23,9 +25,8 @@ import kotlin.random.Random
 
 /**
  * Native Android A/B Audio Testing Engine:
- * - Local Music playback (MediaPlayer + glitch-free fixed-cutoff DynamicsProcessing EQ, scrub/seek)
- * - Auto Volume Normalization (handled inside DynamicsProcessing input gain so A <-> B never drops audio)
- * - Manual Volume control (0..100%)
+ * - Local Music playback with high-priority 31-band DynamicsProcessing (never preempted by SystemEqService)
+ * - Automatically bypasses SystemEqService while A/B testing is active so A (Raw) vs B (EQ) is unmistakable
  * - Real-time Pink Noise (PK/LSC/HSC biquads) & 20 Hz - 20 kHz Sine Tone generators
  */
 class AudioAbEngine(private val context: Context) {
@@ -51,14 +52,13 @@ class AudioAbEngine(private val context: Context) {
     private var toneFreqHz: Double = 1000.0
 
     companion object {
-        // Strictly ascending band cutoff frequencies locked at DynamicsProcessing creation time
-        // so live A <-> B updates never alter filter cutoffs and never stall Android's audio HAL.
-        private val BAND_CUTOFFS = floatArrayOf(
-            45f, 90f, 180f, 360f, 720f, 1440f, 2880f, 5760f, 11520f, 20000f
-        )
-        private val BAND_CENTERS = doubleArrayOf(
-            31.5, 63.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 14000.0
-        )
+        @Volatile
+        var activeAbSessionId: Int = -1
+
+        // 31-band high-resolution log-spaced frequencies locked at DynamicsProcessing creation
+        private val BAND_FREQUENCIES: FloatArray = FloatArray(31) { i ->
+            (20.0 * exp(i.toDouble() / 30.0 * ln(18000.0 / 20.0))).toFloat()
+        }
     }
 
     fun setPeq(result: PeqResult?) {
@@ -111,6 +111,7 @@ class AudioAbEngine(private val context: Context) {
                 setDataSource(context, uri)
                 isLooping = true
                 setOnPreparedListener {
+                    activeAbSessionId = it.audioSessionId
                     attachDynamicsProcessing(it.audioSessionId)
                     applyDynamicsEq()
                     applyMediaPlayerVolume()
@@ -133,8 +134,11 @@ class AudioAbEngine(private val context: Context) {
         stopSynth()
         return if (mp.isPlaying) {
             mp.pause()
+            SystemEqService.setAbBypass(context, false)
             false
         } else {
+            activeAbSessionId = mp.audioSessionId
+            SystemEqService.setAbBypass(context, true)
             if (dynamicsProcessing == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 attachDynamicsProcessing(mp.audioSessionId)
             }
@@ -147,16 +151,15 @@ class AudioAbEngine(private val context: Context) {
 
     fun stopMusic() {
         mediaPlayer?.let { if (it.isPlaying) it.pause() }
+        if (synthJob == null) SystemEqService.setAbBypass(context, false)
     }
 
     private fun applyMediaPlayerVolume() {
         val mp = mediaPlayer ?: return
         val hasDp = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && dynamicsProcessing != null
         val peq = activePeq
-        // If DynamicsProcessing is attached, A/B loudness normalization is handled smoothly inside
-        // dp.setInputGainAllChannelsTo so MediaPlayer volume stays completely steady on A <-> B toggles.
         val aCompLin = if (!hasDp && loudnessNormalize && !eqEnabled && peq != null && peq.preampDb < 0.0) {
-            10.0.pow(peq.preampDb / 20.0).toFloat()
+            10.0.pow(peq.preampDb.coerceAtLeast(-6.0) / 20.0).toFloat()
         } else 1f
         val gain = (masterVolume * aCompLin).coerceIn(0f, 1f)
         runCatching { mp.setVolume(gain, gain) }
@@ -165,6 +168,7 @@ class AudioAbEngine(private val context: Context) {
     fun startPinkNoise(scope: CoroutineScope) {
         stopMusic()
         stopSynth()
+        SystemEqService.setAbBypass(context, true)
         synthJob = scope.launch(Dispatchers.Default) {
             val sampleRate = 48000
             val minBuf = AudioTrack.getMinBufferSize(
@@ -210,7 +214,7 @@ class AudioAbEngine(private val context: Context) {
                         cachedFilters = peq?.filters?.map {
                             BiquadState.fromFilter(it, sampleRate.toDouble())
                         }.orEmpty()
-                        cachedPreampLin = if (peq != null) 10.0.pow(peq.preampDb / 20.0) else 1.0
+                        cachedPreampLin = if (peq != null) 10.0.pow(peq.preampDb.coerceAtLeast(-6.0) / 20.0) else 1.0
                     }
                     val useEq = eqEnabled && cachedFilters.isNotEmpty()
                     if (useEq && !lastUseEq) {
@@ -243,6 +247,7 @@ class AudioAbEngine(private val context: Context) {
                 runCatching { track.stop() }
                 runCatching { track.release() }
                 if (audioTrack === track) audioTrack = null
+                SystemEqService.setAbBypass(context, false)
             }
         }
     }
@@ -250,6 +255,7 @@ class AudioAbEngine(private val context: Context) {
     fun startTone(scope: CoroutineScope) {
         stopMusic()
         stopSynth()
+        SystemEqService.setAbBypass(context, true)
         synthJob = scope.launch(Dispatchers.Default) {
             val sampleRate = 48000
             val minBuf = AudioTrack.getMinBufferSize(
@@ -284,9 +290,10 @@ class AudioAbEngine(private val context: Context) {
                 while (isActive) {
                     val f = toneFreqHz
                     val peq = activePeq
-                    val preampLin = if (peq != null) 10.0.pow(peq.preampDb / 20.0) else 1.0
+                    val preampDb = peq?.preampDb?.coerceAtLeast(-6.0) ?: 0.0
+                    val preampLin = 10.0.pow(preampDb / 20.0)
                     val eqGainLin = if (eqEnabled && peq != null) {
-                        10.0.pow((peq.preampDb + EqGenerator.combinedResponseDb(f, peq.filters)) / 20.0)
+                        10.0.pow((preampDb + EqGenerator.combinedResponseDb(f, peq.filters)) / 20.0)
                     } else if (loudnessNormalize) {
                         preampLin
                     } else 1.0
@@ -304,6 +311,7 @@ class AudioAbEngine(private val context: Context) {
                 runCatching { track.stop() }
                 runCatching { track.release() }
                 if (audioTrack === track) audioTrack = null
+                SystemEqService.setAbBypass(context, false)
             }
         }
     }
@@ -311,6 +319,7 @@ class AudioAbEngine(private val context: Context) {
     fun stopSynth() {
         synthJob?.cancel()
         synthJob = null
+        if (!isMusicPlaying()) SystemEqService.setAbBypass(context, false)
     }
 
     private fun attachDynamicsProcessing(audioSessionId: Int) {
@@ -318,22 +327,23 @@ class AudioAbEngine(private val context: Context) {
             releaseDynamicsLocked()
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
             runCatching {
-                val initPreEq = DynamicsProcessing.Eq(true, true, BAND_CUTOFFS.size).apply {
-                    for (i in BAND_CUTOFFS.indices) {
-                        setBand(i, DynamicsProcessing.EqBand(true, BAND_CUTOFFS[i], 0f))
+                val initPreEq = DynamicsProcessing.Eq(true, true, BAND_FREQUENCIES.size).apply {
+                    for (i in BAND_FREQUENCIES.indices) {
+                        setBand(i, DynamicsProcessing.EqBand(true, BAND_FREQUENCIES[i], 0f))
                     }
                 }
                 val config = DynamicsProcessing.Config.Builder(
                     DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
                     2,
-                    true, BAND_CUTOFFS.size,
+                    true, BAND_FREQUENCIES.size,
                     false, 0,
                     false, 0,
-                    false
+                    true
                 )
                     .setPreEqAllChannelsTo(initPreEq)
                     .build()
-                dynamicsProcessing = DynamicsProcessing(0, audioSessionId, config).apply {
+                // Priority 10 ensures A/B Sound Lab always owns its MediaPlayer session
+                dynamicsProcessing = DynamicsProcessing(10, audioSessionId, config).apply {
                     enabled = true
                 }
             }
@@ -346,53 +356,35 @@ class AudioAbEngine(private val context: Context) {
         synchronized(dpLock) {
             var dp = dynamicsProcessing
             val mp = mediaPlayer
-            if (dp == null && mp != null) {
+            if ((dp == null || !runCatching { dp.hasControl() }.getOrDefault(false)) && mp != null) {
                 attachDynamicsProcessing(mp.audioSessionId)
                 dp = dynamicsProcessing
             }
             if (dp == null) return
             val peq = activePeq
+            val safePreamp = peq?.preampDb?.coerceAtLeast(-6.0)?.toFloat() ?: 0f
             val applyResult = runCatching {
-                // Keep cutoff frequencies identical and update gains band-by-band so
-                // Android's DynamicsProcessing HAL never resets or drops audio on A <-> B switches.
-                for (i in BAND_CUTOFFS.indices) {
+                for (i in BAND_FREQUENCIES.indices) {
                     val gain = if (eqEnabled && peq != null) {
-                        EqGenerator.combinedResponseDb(BAND_CENTERS[i], peq.filters)
+                        EqGenerator.combinedResponseDb(BAND_FREQUENCIES[i].toDouble(), peq.filters)
                             .toFloat()
-                            .coerceIn(-12f, 12f)
+                            .coerceIn(-15f, 15f)
                     } else 0f
-                    dp.setPreEqBandAllChannelsTo(i, DynamicsProcessing.EqBand(true, BAND_CUTOFFS[i], gain))
+                    dp.setPreEqBandAllChannelsTo(i, DynamicsProcessing.EqBand(true, BAND_FREQUENCIES[i], gain))
                 }
                 val inputGain = when {
-                    eqEnabled && peq != null -> peq.preampDb.toFloat()
-                    loudnessNormalize && peq != null -> peq.preampDb.toFloat()
+                    eqEnabled && peq != null -> safePreamp
+                    loudnessNormalize && peq != null -> safePreamp
                     else -> 0f
                 }
                 dp.setInputGainAllChannelsTo(inputGain)
+                dp.setLimiterAllChannelsTo(
+                    DynamicsProcessing.Limiter(true, true, 0, 1f, 40f, 10f, -0.5f, 0f)
+                )
                 if (!dp.enabled) dp.enabled = true
             }
             if (applyResult.isFailure && mp != null) {
-                // Transparently recover if audio HAL dropped effect control
                 attachDynamicsProcessing(mp.audioSessionId)
-                dynamicsProcessing?.let { recovered ->
-                    runCatching {
-                        for (i in BAND_CUTOFFS.indices) {
-                            val gain = if (eqEnabled && peq != null) {
-                                EqGenerator.combinedResponseDb(BAND_CENTERS[i], peq.filters)
-                                    .toFloat()
-                                    .coerceIn(-12f, 12f)
-                            } else 0f
-                            recovered.setPreEqBandAllChannelsTo(i, DynamicsProcessing.EqBand(true, BAND_CUTOFFS[i], gain))
-                        }
-                        val inputGain = when {
-                            eqEnabled && peq != null -> peq.preampDb.toFloat()
-                            loudnessNormalize && peq != null -> peq.preampDb.toFloat()
-                            else -> 0f
-                        }
-                        recovered.setInputGainAllChannelsTo(inputGain)
-                        recovered.enabled = true
-                    }
-                }
             }
         }
     }
@@ -411,6 +403,8 @@ class AudioAbEngine(private val context: Context) {
         runCatching { mediaPlayer?.stop() }
         runCatching { mediaPlayer?.release() }
         mediaPlayer = null
+        activeAbSessionId = -1
+        SystemEqService.setAbBypass(context, false)
     }
 
     fun release() {

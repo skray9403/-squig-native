@@ -50,13 +50,9 @@ data class SystemEqStatus(
 
 /**
  * Full Wavelet + Poweramp-style System-Wide Equalizer Foreground Service:
- * - 31-band fixed-cutoff DynamicsProcessing PreEq (AutoEQ + Manual 9-band GEQ + Bass/Treble + ISO 226 Equal Loudness)
- * - 2-band Multiband Compressor (MBC) for Bass Tuner (Natural / Transient / Sustain)
- * - Per-channel L/R Channel Balance + Auto Preamp Attenuator
- * - Full Configurable Limiter (Threshold, Attack, Release, Ratio, Post-gain)
- * - PresetReverb & Virtualizer spatial effects
- * - Per-device (BT / USB-C / 3.5 mm), Mode, and Volume-Tier auto-switching
- * - Optional ADB DUMP Enhanced Session Detection for stubborn players
+ * - Prevents double-processing: automatically bypasses global session 0 whenever a dedicated
+ *   player audio session (> 0) is attached so earphones never lose double preamp volume.
+ * - Automatically yields while A/B Sound Lab is playing so A (Raw) vs B (EQ) is 100% pure.
  */
 class SystemEqService : Service() {
     companion object {
@@ -69,7 +65,9 @@ class SystemEqService : Service() {
         const val ACTION_TOGGLE_BYPASS = "dev.squignative.app.action.TOGGLE_BYPASS"
         const val ACTION_REFRESH_PROFILE = "dev.squignative.app.action.REFRESH_PROFILE"
         const val ACTION_SET_MODE = "dev.squignative.app.action.SET_MODE"
+        const val ACTION_SET_AB_BYPASS = "dev.squignative.app.action.SET_AB_BYPASS"
         const val EXTRA_MODE = "extra_mode"
+        const val EXTRA_AB_BYPASS = "extra_ab_bypass"
 
         private val BAND_FREQUENCIES: FloatArray = FloatArray(31) { i ->
             (20.0 * exp(i.toDouble() / 30.0 * ln(18000.0 / 20.0))).toFloat()
@@ -100,6 +98,14 @@ class SystemEqService : Service() {
                 return
             }
             val intent = Intent(context, SystemEqService::class.java).setAction(ACTION_TOGGLE_BYPASS)
+            context.startService(intent)
+        }
+
+        fun setAbBypass(context: Context, bypass: Boolean) {
+            if (!_status.value.running) return
+            val intent = Intent(context, SystemEqService::class.java)
+                .setAction(ACTION_SET_AB_BYPASS)
+                .putExtra(EXTRA_AB_BYPASS, bypass)
             context.startService(intent)
         }
 
@@ -152,6 +158,7 @@ class SystemEqService : Service() {
     private var dumpTask: ScheduledFuture<*>? = null
 
     private var eqEnabled = true
+    private var abBypassActive = false
     private var autoSwitchEnabled = true
     private var activeMode = "Default"
     private var volumePercent = 50
@@ -167,14 +174,16 @@ class SystemEqService : Service() {
                 return
             }
             val sessionId = intent.getIntExtra(AudioEffect.EXTRA_AUDIO_SESSION, -1)
-            if (sessionId <= 0) return
+            if (sessionId <= 0 || sessionId == AudioAbEngine.activeAbSessionId) return
             when (action) {
                 AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION -> {
                     attachToSession(sessionId)
+                    applyProfileToAllSessions()
                     publishStatus()
                 }
                 AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION -> {
                     releaseSession(sessionId)
+                    applyProfileToAllSessions()
                     publishStatus()
                 }
             }
@@ -217,7 +226,6 @@ class SystemEqService : Service() {
         }
         audioManager.registerAudioDeviceCallback(deviceCallback, mainHandler)
 
-        // Attach to global output mix (session 0) as universal fallback
         attachToSession(0)
         autoMatchProfileIfEnabled()
         applyProfileToAllSessions()
@@ -232,6 +240,10 @@ class SystemEqService : Service() {
             }
             ACTION_TOGGLE_BYPASS -> {
                 eqEnabled = !eqEnabled
+                applyProfileToAllSessions()
+            }
+            ACTION_SET_AB_BYPASS -> {
+                abBypassActive = intent.getBooleanExtra(EXTRA_AB_BYPASS, false)
                 applyProfileToAllSessions()
             }
             ACTION_SET_MODE -> {
@@ -295,7 +307,7 @@ class SystemEqService : Service() {
                         ) {
                             SESSION_ID_REGEX.findAll(l).forEach { m ->
                                 val sid = m.groupValues[1].toIntOrNull() ?: 0
-                                if (sid > 0) discovered += sid
+                                if (sid > 0 && sid != AudioAbEngine.activeAbSessionId) discovered += sid
                             }
                         }
                     }
@@ -310,7 +322,10 @@ class SystemEqService : Service() {
                                 added = true
                             }
                         }
-                        if (added) publishStatus()
+                        if (added) {
+                            applyProfileToAllSessions()
+                            publishStatus()
+                        }
                     }
                 }
             }
@@ -331,7 +346,6 @@ class SystemEqService : Service() {
         if (autoSwitchEnabled) {
             resolveProfileForCurrentContext()
         }
-        // Always reapply if profile changed OR continuous ISO 226 Equal Loudness is enabled
         if (activeProfile?.id != prevId || dspConfig.equalLoudnessEnabled) {
             applyProfileToAllSessions()
             updateNotification()
@@ -382,6 +396,7 @@ class SystemEqService : Service() {
 
     private fun attachToSession(sessionId: Int) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
+        if (sessionId > 0 && sessionId == AudioAbEngine.activeAbSessionId) return
         if (sessionChains.containsKey(sessionId)) return
         runCatching {
             val initPreEq = DynamicsProcessing.Eq(true, true, BAND_FREQUENCIES.size).apply {
@@ -405,11 +420,10 @@ class SystemEqService : Service() {
                 .setMbcAllChannelsTo(initMbc)
                 .build()
             val dp = DynamicsProcessing(0, sessionId, cfg).apply {
-                enabled = eqEnabled && DspRackMath.hasAnyActiveEffect(activeProfile, dspConfig)
+                enabled = false
             }
             val chain = SessionChain(dp = dp)
             sessionChains[sessionId] = chain
-            applyProfileToChain(sessionId, chain)
         }
     }
 
@@ -425,10 +439,14 @@ class SystemEqService : Service() {
 
     private fun applyProfileToAllSessions() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
+        // Avoid double-processing: if any dedicated player session (> 0) is attached,
+        // keep global mix (session 0) disabled so preamp/EQ is never applied twice!
+        val hasDedicatedPlayer = sessionChains.keys.any { it > 0 }
         val iterator = sessionChains.entries.iterator()
         while (iterator.hasNext()) {
             val entry = iterator.next()
-            val ok = runCatching { applyProfileToChain(entry.key, entry.value) }.isSuccess
+            val forceDisable = abBypassActive || (entry.key == 0 && hasDedicatedPlayer)
+            val ok = runCatching { applyProfileToChain(entry.key, entry.value, forceDisable) }.isSuccess
             if (!ok) {
                 releaseChain(entry.value)
                 iterator.remove()
@@ -437,14 +455,13 @@ class SystemEqService : Service() {
     }
 
     @Suppress("DEPRECATION")
-    private fun applyProfileToChain(sessionId: Int, chain: SessionChain) {
+    private fun applyProfileToChain(sessionId: Int, chain: SessionChain, forceDisable: Boolean) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
         val dp = chain.dp
         val profile = activeProfile
         val cfg = dspConfig
-        val shouldEnable = eqEnabled && DspRackMath.hasAnyActiveEffect(profile, cfg)
+        val shouldEnable = !forceDisable && eqEnabled && DspRackMath.hasAnyActiveEffect(profile, cfg)
 
-        // 1. 31-band PreEq: AutoEQ + Manual 9-band GEQ + Bass/Treble + ISO 226 Equal Loudness + Natural Bass Tuner
         for (i in BAND_FREQUENCIES.indices) {
             val gain = if (shouldEnable) {
                 DspRackMath.combinedBandGainDb(BAND_FREQUENCIES[i].toDouble(), profile, cfg, volumePercent)
@@ -454,7 +471,6 @@ class SystemEqService : Service() {
             dp.setPreEqBandAllChannelsTo(i, DynamicsProcessing.EqBand(true, BAND_FREQUENCIES[i], gain))
         }
 
-        // 2. Per-channel input gain: Auto Preamp Attenuator + Manual Offset + L/R Channel Balance
         val baseInputGain = if (shouldEnable) DspRackMath.computeInputGainDb(profile, cfg, volumePercent) else 0f
         val bal = cfg.channelBalance.coerceIn(-1f, 1f)
         val leftAtten = if (shouldEnable && bal > 0f) -12f * bal else 0f
@@ -462,7 +478,6 @@ class SystemEqService : Service() {
         dp.setInputGainbyChannel(0, baseInputGain + leftAtten)
         dp.setInputGainbyChannel(1, baseInputGain + rightAtten)
 
-        // 3. 2-band MBC for Bass Tuner (Transient / Sustain modes)
         val useMbcBass = shouldEnable && cfg.bassTunerEnabled && cfg.bassTunerMode != BassTunerMode.NATURAL
         val mbc = DynamicsProcessing.Mbc(true, useMbcBass, 2)
         if (useMbcBass) {
@@ -489,7 +504,6 @@ class SystemEqService : Service() {
         }
         dp.setMbcAllChannelsTo(mbc)
 
-        // 4. Full Configurable Limiter
         val limiter = DynamicsProcessing.Limiter(
             true,
             cfg.limiterEnabled && shouldEnable,
@@ -503,7 +517,6 @@ class SystemEqService : Service() {
         dp.setLimiterAllChannelsTo(limiter)
         dp.enabled = shouldEnable
 
-        // 5. Reverberation (PresetReverb)
         val wantReverb = shouldEnable && cfg.reverbPreset != ReverbPresetOption.NONE
         if (wantReverb) {
             runCatching {
@@ -515,7 +528,6 @@ class SystemEqService : Service() {
             chain.reverb?.let { rev -> runCatching { rev.enabled = false } }
         }
 
-        // 6. Virtualizer (Spatializer)
         val wantVirt = shouldEnable && cfg.virtualizerEnabled
         if (wantVirt) {
             runCatching {

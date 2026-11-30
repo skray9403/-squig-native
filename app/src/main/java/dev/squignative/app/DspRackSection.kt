@@ -135,7 +135,7 @@ fun DspRackSection(
                         Slider(
                             value = config.manualPreampDb,
                             onValueChange = { onUpdate(config.copy(manualPreampDb = it)) },
-                            valueRange = -12f..6f
+                            valueRange = -12f..12f
                         )
 
                         Row(
