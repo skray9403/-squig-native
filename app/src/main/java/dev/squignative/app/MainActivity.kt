@@ -269,11 +269,14 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
         val link = pendingShare ?: return@LaunchedEffect
         showMessage("Resolving shared Squiglink curves…")
         try {
-            val imported = withContext(Dispatchers.IO) { SquigShareImporter.load(link) }
-            imported.forEach { addCurve(it, autoLimitVisibleToLastTwo = true) }
+            val result = withContext(Dispatchers.IO) { SquigShareImporter.loadWithReport(link) }
+            result.curves.forEach { addCurve(it, autoLimitVisibleToLastTwo = true) }
             tabIndex = 0
             overlayRoute = OverlayRoute.NONE
-            showMessage("Imported ${imported.size} curve(s) from shared link.")
+            val missingNote = if (result.missingNames.isNotEmpty()) {
+                " (${result.missingNames.size} missing: ${result.missingNames.take(2).joinToString()})"
+            } else ""
+            showMessage("Imported ${result.curves.size} curve(s)$missingNote.")
         } catch (e: Exception) {
             showMessage("Share import failed: ${e.message ?: "unknown error"}")
         } finally {

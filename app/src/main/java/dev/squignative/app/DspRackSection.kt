@@ -248,7 +248,7 @@ fun DspRackSection(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("ISO 226 Equal Loudness", style = MaterialTheme.typography.bodyMedium)
                                 Text(
-                                    "Auto-boosts bass & air smoothly at low volume",
+                                    "ISO 226:2003 contour estimated from Android volume % (not calibrated SPL)",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

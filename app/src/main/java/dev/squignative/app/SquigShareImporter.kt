@@ -6,8 +6,35 @@ import java.net.URL
 import java.net.URLDecoder
 import java.net.URLEncoder
 
+data class SquigShareImportResult(
+    val curves: List<ResponseCurve>,
+    val missingNames: List<String>
+)
+
 object SquigShareImporter {
-    fun load(linkText: String): List<ResponseCurve> {
+    internal const val MAX_RESPONSE_BYTES = 2 * 1024 * 1024 // 2 MB per file
+    internal const val MAX_AGGREGATE_BYTES = 8 * 1024 * 1024 // 8 MB total per import
+    internal const val MAX_CURVES_PER_IMPORT = 16
+    private const val MAX_REDIRECTS = 3
+
+    internal fun isAllowedSquigHost(host: String?): Boolean {
+        val h = host?.lowercase() ?: return false
+        return h == "squig.link" || h.endsWith(".squig.link")
+    }
+
+    internal fun rigForDirectory(directory: String, host: String): Pair<RigFamily, String> {
+        val cleanDir = directory.lowercase()
+        val cleanHost = host.lowercase()
+        return when {
+            "5128" in cleanHost || "5128" in cleanDir -> RigFamily.BK_5128 to "B&K Type 5128"
+            "data_hp" in cleanDir || "headphones" in cleanHost -> RigFamily.GRAS_OE to "GRAS Over-Ear (data_hp)"
+            else -> RigFamily.IEC_711 to "IEC 60318-4 (711)"
+        }
+    }
+
+    fun load(linkText: String): List<ResponseCurve> = loadWithReport(linkText).curves
+
+    fun loadWithReport(linkText: String): SquigShareImportResult {
         val urlText = Regex("https?://[^\\s]+")
             .find(linkText.trim())?.value
             ?.trimEnd(')', ']', '}', '.', ',')
@@ -27,59 +54,92 @@ object SquigShareImporter {
             ?.substringAfter("=")
             ?: throw IllegalArgumentException("This URL does not contain a Squiglink share parameter.")
         val decoded = URLDecoder.decode(rawShare.replace("+", "%2B"), "UTF-8")
-        val names = decoded.split(",").map { it.replace("_", " ").trim() }.filter { it.isNotEmpty() }
-        if (names.isEmpty()) throw IllegalArgumentException("The share link contains no curves.")
+        val allNames = decoded.split(",").map { it.replace("_", " ").trim() }.filter { it.isNotEmpty() }
+        if (allNames.isEmpty()) throw IllegalArgumentException("The share link contains no curves.")
+        val names = allNames.take(MAX_CURVES_PER_IMPORT)
 
         val base = uri.scheme + "://" + uri.authority
         val imported = mutableListOf<ResponseCurve>()
         val missing = mutableListOf<String>()
+        if (allNames.size > MAX_CURVES_PER_IMPORT) {
+            missing.addAll(allNames.drop(MAX_CURVES_PER_IMPORT))
+        }
+        val remainingBytes = intArrayOf(MAX_AGGREGATE_BYTES)
 
         names.forEach { name ->
             if (name.contains("target", ignoreCase = true)) {
-                val body = fetchFromDirectories(base, name + ".txt")
-                val points = body?.let { ResponseParser.parse(it) }.orEmpty()
-                if (points.size >= 2) {
+                val fetched = fetchFromDirectories(base, remainingBytes, name + ".txt")
+                val points = fetched?.first?.let { ResponseParser.parse(it) }.orEmpty()
+                if (fetched != null && points.size >= 2) {
+                    val (rig, rigLbl) = rigForDirectory(fetched.second, host)
                     imported += ResponseCurve(
                         name = name,
                         kind = CurveKind.TARGET,
                         points = points,
-                        source = "Squiglink: " + host
+                        source = "Squiglink ($rigLbl): $host",
+                        rigFamily = rig,
+                        rigLabel = rigLbl
                     )
                 } else {
                     missing += name
                 }
             } else {
-                val leftText = fetchFromDirectories(base, name + " L.txt")
-                val rightText = fetchFromDirectories(base, name + " R.txt")
-                val left = leftText?.let { ResponseParser.parse(it) }.orEmpty()
-                val right = rightText?.let { ResponseParser.parse(it) }.orEmpty()
+                val leftFetched = fetchFromDirectories(base, remainingBytes, name + " L.txt")
+                val rightFetched = fetchFromDirectories(base, remainingBytes, name + " R.txt")
+                val left = leftFetched?.first?.let { ResponseParser.parse(it) }.orEmpty()
+                val right = rightFetched?.first?.let { ResponseParser.parse(it) }.orEmpty()
 
-                if (left.size >= 2) {
+                val averaged = if (left.size >= 2 && right.size >= 2) CurveMath.average(listOf(left, right)) else emptyList()
+                if (averaged.size >= 2) {
+                    val dir = leftFetched?.second ?: rightFetched?.second ?: "data/"
+                    val (rig, rigLbl) = rigForDirectory(dir, host)
                     imported += ResponseCurve(
-                        name = name + " · L",
+                        name = name,
+                        kind = CurveKind.MEASUREMENT,
+                        points = averaged,
+                        source = "Squiglink ($rigLbl): $host",
+                        leftPoints = left,
+                        rightPoints = right,
+                        channelMode = ChannelMode.AVG,
+                        rigFamily = rig,
+                        rigLabel = rigLbl
+                    )
+                } else if (left.size >= 2) {
+                    val (rig, rigLbl) = rigForDirectory(leftFetched!!.second, host)
+                    imported += ResponseCurve(
+                        name = "$name · L",
                         kind = CurveKind.MEASUREMENT,
                         points = left,
-                        source = "Squiglink: " + host
+                        source = "Squiglink ($rigLbl): $host",
+                        leftPoints = left,
+                        channelMode = ChannelMode.LEFT,
+                        rigFamily = rig,
+                        rigLabel = rigLbl
                     )
-                }
-                if (right.size >= 2) {
+                } else if (right.size >= 2) {
+                    val (rig, rigLbl) = rigForDirectory(rightFetched!!.second, host)
                     imported += ResponseCurve(
-                        name = name + " · R",
+                        name = "$name · R",
                         kind = CurveKind.MEASUREMENT,
                         points = right,
-                        source = "Squiglink: " + host
+                        source = "Squiglink ($rigLbl): $host",
+                        rightPoints = right,
+                        channelMode = ChannelMode.RIGHT,
+                        rigFamily = rig,
+                        rigLabel = rigLbl
                     )
-                }
-
-                if (left.size < 2 && right.size < 2) {
-                    val single = fetchFromDirectories(base, name + ".txt")
-                        ?.let { ResponseParser.parse(it) }.orEmpty()
-                    if (single.size >= 2) {
+                } else {
+                    val singleFetched = fetchFromDirectories(base, remainingBytes, name + ".txt")
+                    val single = singleFetched?.first?.let { ResponseParser.parse(it) }.orEmpty()
+                    if (singleFetched != null && single.size >= 2) {
+                        val (rig, rigLbl) = rigForDirectory(singleFetched.second, host)
                         imported += ResponseCurve(
                             name = name,
                             kind = CurveKind.MEASUREMENT,
                             points = single,
-                            source = "Squiglink: " + host
+                            source = "Squiglink ($rigLbl): $host",
+                            rigFamily = rig,
+                            rigLabel = rigLbl
                         )
                     } else {
                         missing += name
@@ -94,38 +154,62 @@ object SquigShareImporter {
                     ". This instance may use a non-standard data directory or require a private dataset."
             )
         }
-        return imported
+        return SquigShareImportResult(imported, missing)
     }
 
-    private fun fetchFromDirectories(base: String, filename: String): String? {
+    private fun fetchFromDirectories(base: String, remainingBytes: IntArray, filename: String): Pair<String, String>? {
+        if (remainingBytes[0] <= 0) return null
         val encoded = filename.split("/").joinToString("/") {
             URLEncoder.encode(it, "UTF-8").replace("+", "%20")
         }
         val directories = listOf("data/", "data_hp/")
         for (directory in directories) {
-            val result = fetch(base + "/" + directory + encoded)
-            if (result != null) return result
+            val result = fetch(base + "/" + directory + encoded, remainingBytes)
+            if (result != null) return result to directory
         }
         return null
     }
 
-    private fun fetch(urlText: String): String? {
-        val connection = runCatching { URL(urlText).openConnection() as HttpURLConnection }.getOrNull()
-            ?: return null
-        return try {
-            connection.connectTimeout = 12_000
-            connection.readTimeout = 18_000
-            connection.instanceFollowRedirects = true
-            connection.setRequestProperty("User-Agent", "SquigNative/0.1 Android")
-            connection.setRequestProperty("Accept", "text/plain,*/*;q=0.8")
-            if (connection.responseCode != HttpURLConnection.HTTP_OK) return null
-            val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            if (body.length > 2_000_000 || body.trimStart().startsWith("<!DOCTYPE", true) ||
-                body.trimStart().startsWith("<html", true)) null else body
-        } catch (_: Exception) {
-            null
-        } finally {
-            connection.disconnect()
+    private fun fetch(urlText: String, remainingBytes: IntArray): String? {
+        var currentUrl = urlText
+        repeat(MAX_REDIRECTS + 1) {
+            val uri = runCatching { URI(currentUrl) }.getOrNull() ?: return null
+            if (uri.scheme != "https" || !isAllowedSquigHost(uri.host)) return null
+            val connection = runCatching { URL(currentUrl).openConnection() as HttpURLConnection }.getOrNull()
+                ?: return null
+            try {
+                connection.connectTimeout = 12_000
+                connection.readTimeout = 18_000
+                connection.instanceFollowRedirects = false
+                connection.setRequestProperty("User-Agent", "SquigNative/0.3 Android")
+                connection.setRequestProperty("Accept", "text/plain,*/*;q=0.8")
+                val code = connection.responseCode
+                if (code in 301..308) {
+                    val loc = connection.getHeaderField("Location") ?: return null
+                    currentUrl = runCatching { uri.resolve(loc).toString() }.getOrNull() ?: return null
+                    return@repeat
+                }
+                if (code !in 200..299) return null
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                var total = 0
+                connection.inputStream.use { input ->
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        total += read
+                        if (total > MAX_RESPONSE_BYTES || total > remainingBytes[0]) return null
+                        out.write(buf, 0, read)
+                    }
+                }
+                remainingBytes[0] = (remainingBytes[0] - total).coerceAtLeast(0)
+                return out.toString(Charsets.UTF_8.name())
+            } catch (_: Exception) {
+                return null
+            } finally {
+                connection.disconnect()
+            }
         }
+        return null
     }
 }

@@ -8,6 +8,8 @@ import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.log10
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -41,7 +43,7 @@ enum class RigFamily(val label: String, val shortBadge: String) {
             return when {
                 "5128" in s || "4620" in s -> BK_5128
                 "hms" in s || "innerfidelity" in s || ("rtings" in s && "5128" !in s) -> HMS_II_3
-                "headphones" in s || "over-ear" in s || "gras" in s || "kuulokenurkka" in s -> GRAS_OE
+                "headphones" in s || "over-ear" in s || "gras" in s || "kuulokenurkka" in s || "data_hp" in s -> GRAS_OE
                 "squiglink" in s || "711" in s || "oratory1990 · iem" in s || "target · " in s -> IEC_711
                 else -> UNKNOWN
             }
@@ -109,14 +111,25 @@ data class EqConstraints(
     val maxGainDb: Double = 12.0,
     val qScale: Double = 1.0,
     val allowLowShelf: Boolean = true,
-    val allowHighShelf: Boolean = true
+    val allowHighShelf: Boolean = true,
+    val preSmoothing: Float = 0.08f
+)
+
+data class FrequencyOverlap(
+    val minHz: Double,
+    val maxHz: Double,
+    val referenceHz: Double
 )
 
 data class PeqResult(
     val preampDb: Double,
     val filters: List<PeqFilter>,
     val rmsErrorBeforeDb: Double,
-    val rmsErrorAfterDb: Double
+    val rmsErrorAfterDb: Double,
+    val overlapMinHz: Double = 20.0,
+    val overlapMaxHz: Double = 20000.0,
+    val fullBandRmsAfterDb: Double = rmsErrorAfterDb,
+    val referenceHz: Double = 500.0
 )
 
 object ResponseParser {
@@ -151,6 +164,38 @@ object ResponseParser {
 object CurveMath {
     private val LN2 = ln(2.0)
 
+    /**
+     * Computes the exact common frequency overlap between two curves without silent extrapolation.
+     * Validates that the reference normalization frequency (500 Hz preferred) lies inside the overlap.
+     */
+    fun commonFrequencyRange(
+        a: List<ResponsePoint>,
+        b: List<ResponsePoint>,
+        preferredRefHz: Double = 500.0
+    ): FrequencyOverlap {
+        require(a.size >= 2 && b.size >= 2) { "Both curves require at least 2 points." }
+        val sa = a.sortedBy { it.frequencyHz }
+        val sb = b.sortedBy { it.frequencyHz }
+        val minHz = max(20.0, max(sa.first().frequencyHz, sb.first().frequencyHz))
+        val maxHz = min(20000.0, min(sa.last().frequencyHz, sb.last().frequencyHz))
+        require(maxHz > minHz * 1.5) {
+            "Insufficient frequency overlap between curves (${minHz.toInt()}–${maxHz.toInt()} Hz)."
+        }
+        val refHz = if (preferredRefHz in minHz..maxHz) preferredRefHz else sqrt(minHz * maxHz)
+        return FrequencyOverlap(minHz, maxHz, refHz)
+    }
+
+    /**
+     * Strictly returns null if frequencyHz lies outside [points.first(), points.last()].
+     */
+    fun interpolateStrict(points: List<ResponsePoint>, frequencyHz: Double): Double? {
+        if (points.size < 2) return null
+        if (frequencyHz < points.first().frequencyHz - 1e-6 || frequencyHz > points.last().frequencyHz + 1e-6) {
+            return null
+        }
+        return interpolate(points, frequencyHz)
+    }
+
     fun interpolate(points: List<ResponsePoint>, frequencyHz: Double): Double {
         if (points.isEmpty()) return 0.0
         if (frequencyHz <= points.first().frequencyHz) return points.first().db
@@ -169,7 +214,8 @@ object CurveMath {
 
     fun normalizeAt(points: List<ResponsePoint>, frequencyHz: Double = 500.0): List<ResponsePoint> {
         if (points.isEmpty()) return points
-        val offset = interpolate(points, frequencyHz)
+        val ref = frequencyHz.coerceIn(points.first().frequencyHz, points.last().frequencyHz)
+        val offset = interpolate(points, ref)
         return points.map { it.copy(db = it.db - offset) }
     }
 
@@ -207,9 +253,22 @@ object CurveMath {
     }
 
     fun average(curves: List<List<ResponsePoint>>): List<ResponsePoint> {
-        val usable = curves.filter { it.size >= 2 }
+        val usable = curves.filter { it.size >= 2 }.map { it.sortedBy { pt -> pt.frequencyHz } }
         if (usable.isEmpty()) return emptyList()
-        val frequencies = usable.first().map { it.frequencyHz }
+        // Restrict averaging strictly to the shared frequency interval across all channels
+        val sharedMin = usable.maxOf { it.first().frequencyHz }
+        val sharedMax = usable.minOf { it.last().frequencyHz }
+        if (sharedMax <= sharedMin) return emptyList()
+        val unionFreqs = usable.flatten()
+            .map { it.frequencyHz }
+            .filter { it in sharedMin..sharedMax }
+            .distinct()
+            .sorted()
+        val frequencies = if (unionFreqs.size >= 2) {
+            unionFreqs
+        } else {
+            (0 until 64).map { i -> sharedMin * exp(i.toDouble() / 63.0 * ln(sharedMax / sharedMin)) }
+        }
         return frequencies.map { frequency ->
             val meanPressure = usable.map { curve ->
                 10.0.pow(interpolate(curve, frequency) / 20.0)
@@ -243,7 +302,6 @@ object TargetDesigner {
 
 object EqGenerator {
     private const val SAMPLE_RATE = 48000.0
-    private val LN2 = ln(2.0)
 
     private fun evalBiquadDb(
         freqHz: Double,
@@ -356,29 +414,107 @@ object EqGenerator {
     }
 
     /**
-     * Phase 2 Free-Frequency + Variable-Q + Low/High Shelf AutoEQ Optimizer:
-     * 1. Fits optional LSC (105 Hz) & HSC (8000 Hz) shelving filters for broad tonal tilt.
-     * 2. Greedily places free-frequency PK filters at the largest remaining error lobes,
-     *    estimating Q from lobe half-width.
-     * 3. Jointly refines (frequency, gain, Q) via coordinate descent to minimize RMS error.
+     * Dense 1200-point log sweep + golden-section local peak refinement around every filter
+     * center and coarse maximum, finding the true peak positive gain across 20 Hz - 20 kHz.
+     */
+    fun computePeakPositiveBoostDb(filters: List<PeqFilter>): Double {
+        if (filters.isEmpty()) return 0.0
+        val n = 1200
+        var bestFreq = 20.0
+        var bestDb = 0.0
+        val peaksToRefine = mutableListOf<Double>()
+
+        var prev = Double.NEGATIVE_INFINITY
+        var curr = combinedResponseDb(20.0, filters)
+        if (curr > bestDb) { bestDb = curr; bestFreq = 20.0 }
+        for (i in 1 until n) {
+            val f = 20.0 * exp(i.toDouble() / (n - 1) * ln(20000.0 / 20.0))
+            val next = combinedResponseDb(f, filters)
+            if (next > bestDb) {
+                bestDb = next
+                bestFreq = f
+            }
+            if (curr > prev && curr > next && curr > 0.0) {
+                val fPrev = 20.0 * exp((i - 1).toDouble() / (n - 1) * ln(20000.0 / 20.0))
+                peaksToRefine += fPrev
+            }
+            prev = curr
+            curr = next
+        }
+        peaksToRefine += bestFreq
+        filters.forEach { if (it.gainDb > 0.0) peaksToRefine += it.frequencyHz.coerceIn(20.0, 20000.0) }
+
+        // Golden-section local maximum refinement in log-frequency space
+        val invPhi = (sqrt(5.0) - 1.0) / 2.0
+        for (center in peaksToRefine) {
+            var lo = ln((center * 0.92).coerceAtLeast(20.0))
+            var hi = ln((center * 1.08).coerceAtMost(20000.0))
+            var x1 = hi - invPhi * (hi - lo)
+            var x2 = lo + invPhi * (hi - lo)
+            var f1 = combinedResponseDb(exp(x1), filters)
+            var f2 = combinedResponseDb(exp(x2), filters)
+            repeat(14) {
+                if (f1 < f2) {
+                    lo = x1; x1 = x2; f1 = f2
+                    x2 = lo + invPhi * (hi - lo)
+                    f2 = combinedResponseDb(exp(x2), filters)
+                } else {
+                    hi = x2; x2 = x1; f2 = f1
+                    x1 = hi - invPhi * (hi - lo)
+                    f1 = combinedResponseDb(exp(x1), filters)
+                }
+            }
+            val refined = max(f1, f2)
+            if (refined > bestDb) bestDb = refined
+        }
+        return bestDb.coerceAtLeast(0.0)
+    }
+
+    /**
+     * Regularized, smoothed, overlap-validated AutoEQ optimizer:
+     * 1. Validates common frequency overlap [max(f_min), min(f_max)] and normalizes at a validated reference.
+     * 2. Pre-smooths raw measurements to avoid chasing narrow coupler resonances or treble noise.
+     * 3. Fits optional LSC / HSC shelves + greedy PK placement using true lobe half-width Q estimation.
+     * 4. Jointly optimizes all (fc, gain, Q) continuously with adaptive step shrinking, convergence
+     *    detection, complexity/overlap regularization, and redundant-filter pruning.
      */
     fun generate(
         measurement: ResponseCurve,
         target: ResponseCurve,
         constraints: EqConstraints = EqConstraints()
     ): PeqResult {
-        val measured = CurveMath.normalizeAt(measurement.activePoints)
-        val wanted = CurveMath.normalizeAt(target.activePoints)
+        val rawMeas = measurement.activePoints
+        val rawTarget = target.activePoints
+        val overlap = CurveMath.commonFrequencyRange(rawMeas, rawTarget, preferredRefHz = 500.0)
+
+        // Pre-smooth measurement before optimization so narrow coupler resonances aren't chased
+        val smoothedMeas = if (constraints.preSmoothing > 0.001f) {
+            CurveMath.smooth(rawMeas, constraints.preSmoothing)
+        } else rawMeas
+
+        val measured = CurveMath.normalizeAt(smoothedMeas, overlap.referenceHz)
+        val wanted = CurveMath.normalizeAt(rawTarget, overlap.referenceHz)
+
         val maxF = constraints.maxFilters.coerceIn(1, 10)
         val maxGain = constraints.maxGainDb.coerceIn(1.0, 15.0)
-        val minFreq = constraints.minFreqHz.coerceIn(20.0, 10000.0)
-        val maxFreq = constraints.maxFreqHz.coerceIn(minFreq + 50.0, 20000.0)
+        val minFreq = max(constraints.minFreqHz.coerceIn(20.0, 10000.0), overlap.minHz)
+        val maxFreq = min(constraints.maxFreqHz.coerceIn(minFreq + 50.0, 20000.0), overlap.maxHz)
+            .coerceAtLeast(minFreq * 1.2)
 
-        val gridSize = 180
+        val gridSize = 200
         val evalGrid = DoubleArray(gridSize) { i ->
-            20.0 * exp(i.toDouble() / (gridSize - 1) * ln(20000.0 / 20.0))
+            overlap.minHz * exp(i.toDouble() / (gridSize - 1) * ln(overlap.maxHz / overlap.minHz))
         }
         val inBand = BooleanArray(gridSize) { i -> evalGrid[i] in minFreq..maxFreq }
+        // Psychoacoustic confidence weighting: de-weight narrow high-frequency coupler artifacts > 8 kHz
+        val weights = DoubleArray(gridSize) { i ->
+            val f = evalGrid[i]
+            when {
+                f > 12000.0 -> 0.25
+                f > 8000.0 -> 0.50
+                else -> 1.0
+            }
+        }
         val targetError = DoubleArray(gridSize) { i ->
             CurveMath.interpolate(wanted, evalGrid[i]) - CurveMath.interpolate(measured, evalGrid[i])
         }
@@ -393,13 +529,36 @@ object EqGenerator {
             return targetError[index] - eq
         }
 
-        fun bandRms(candidate: PeqFilter? = null, replaceIdx: Int = -1): Double {
+        fun complexityPenalty(list: List<PeqFilter>): Double {
+            var pen = 0.015 * list.size
+            for (i in list.indices) {
+                val f = list[i]
+                // Penalize excessively narrow high-Q filters
+                if (f.q > 4.0) pen += 0.02 * (f.q - 4.0) * (f.q - 4.0)
+                // Penalize large cumulative boosts above 8 dB
+                if (abs(f.gainDb) > 8.0) pen += 0.01 * (abs(f.gainDb) - 8.0)
+                // Penalize nearly-overlapping PK filters within 0.20 octaves
+                for (j in i + 1 until list.size) {
+                    val g = list[j]
+                    if (f.type == FilterType.PK && g.type == FilterType.PK) {
+                        val octDist = abs(ln(f.frequencyHz / g.frequencyHz)) / ln(2.0)
+                        if (octDist < 0.22) {
+                            pen += 0.08 * (0.22 - octDist) / 0.22
+                        }
+                    }
+                }
+            }
+            return pen
+        }
+
+        fun objective(candidate: PeqFilter? = null, replaceIdx: Int = -1, excludeIdx: Int = -1): Double {
             var sumSq = 0.0
-            var count = 0
+            var wSum = 0.0
             for (i in 0 until gridSize) {
                 if (!inBand[i]) continue
                 var eq = 0.0
                 for (k in placed.indices) {
+                    if (k == excludeIdx) continue
                     val f = if (k == replaceIdx && candidate != null) candidate else placed[k]
                     eq += filterMagnitudeDb(evalGrid[i], f)
                 }
@@ -407,134 +566,207 @@ object EqGenerator {
                     eq += filterMagnitudeDb(evalGrid[i], candidate)
                 }
                 val r = targetError[i] - eq
-                sumSq += r * r
-                count++
+                val w = weights[i]
+                sumSq += w * r * r
+                wSum += w
             }
-            return if (count > 0) sqrt(sumSq / count) else 0.0
+            val rms = if (wSum > 0.0) sqrt(sumSq / wSum) else 0.0
+            val activeList = buildList {
+                for (k in placed.indices) {
+                    if (k == excludeIdx) continue
+                    add(if (k == replaceIdx && candidate != null) candidate else placed[k])
+                }
+                if (replaceIdx < 0 && candidate != null) add(candidate)
+            }
+            return rms + complexityPenalty(activeList)
         }
 
-        // Step 1: Optional Low Shelf (105 Hz) & High Shelf (8000 Hz)
+        // True lobe half-width Q estimation around grid index peakIdx
+        fun estimateLobeQ(peakIdx: Int): Double {
+            val peakVal = residualAt(peakIdx)
+            val sign = if (peakVal >= 0.0) 1.0 else -1.0
+            val halfMag = abs(peakVal) * 0.5
+            var loIdx = peakIdx
+            while (loIdx > 0 && inBand[loIdx - 1] && residualAt(loIdx - 1) * sign >= halfMag) loIdx--
+            var hiIdx = peakIdx
+            while (hiIdx < gridSize - 1 && inBand[hiIdx + 1] && residualAt(hiIdx + 1) * sign >= halfMag) hiIdx++
+            val fc = evalGrid[peakIdx]
+            val bw = (evalGrid[hiIdx] - evalGrid[loIdx]).coerceAtLeast(fc * 0.14)
+            return ((fc / bw) * constraints.qScale).coerceIn(0.5, 6.0)
+        }
+
+        // Stage 1: Optional Low Shelf (105 Hz) & High Shelf (8000 Hz)
         if (constraints.allowLowShelf && placed.size < maxF && 105.0 in minFreq..maxFreq) {
             val bassErr = (0 until gridSize)
-                .filter { inBand[it] && evalGrid[it] in 25.0..120.0 }
+                .filter { inBand[it] && evalGrid[it] in max(25.0, minFreq)..min(140.0, maxFreq) }
                 .map { residualAt(it) }
                 .average()
                 .takeIf { it.isFinite() } ?: 0.0
             if (abs(bassErr) >= 1.0) {
                 val cand = PeqFilter(placed.size + 1, 105.0, bassErr.coerceIn(-maxGain, maxGain), 0.71, FilterType.LSC)
-                if (bandRms(cand) < bandRms() - 0.08) placed += cand
+                if (objective(cand) < objective() - 0.06) placed += cand
             }
         }
         if (constraints.allowHighShelf && placed.size < maxF && 8000.0 in minFreq..maxFreq) {
             val airErr = (0 until gridSize)
-                .filter { inBand[it] && evalGrid[it] in 7000.0..16000.0 }
+                .filter { inBand[it] && evalGrid[it] in max(6500.0, minFreq)..min(15000.0, maxFreq) }
                 .map { residualAt(it) }
                 .average()
                 .takeIf { it.isFinite() } ?: 0.0
             if (abs(airErr) >= 1.2) {
                 val cand = PeqFilter(placed.size + 1, 8000.0, airErr.coerceIn(-maxGain, maxGain), 0.71, FilterType.HSC)
-                if (bandRms(cand) < bandRms() - 0.08) placed += cand
+                if (objective(cand) < objective() - 0.06) placed += cand
             }
         }
 
-        // Step 2: Greedy free-frequency Peak placement
-        val qCandidates = listOf(0.8, 1.2, 1.8, 2.8, 4.2).map { (it * constraints.qScale).coerceIn(0.45, 7.5) }
+        // Stage 2: Greedy free-frequency PK placement with true lobe half-width Q estimation
         while (placed.size < maxF) {
             var bestIdx = -1
-            var bestAbs = 0.0
+            var bestWeightedAbs = 0.0
             for (i in 0 until gridSize) {
                 if (!inBand[i]) continue
-                val a = abs(residualAt(i))
-                if (a > bestAbs) {
-                    bestAbs = a
+                val score = abs(residualAt(i)) * sqrt(weights[i])
+                if (score > bestWeightedAbs) {
+                    bestWeightedAbs = score
                     bestIdx = i
                 }
             }
-            if (bestIdx < 0 || bestAbs < 0.55) break
+            if (bestIdx < 0 || bestWeightedAbs < 0.60) break
 
             val fc = evalGrid[bestIdx]
             val rawGain = residualAt(bestIdx).coerceIn(-maxGain, maxGain)
-            val baseRms = bandRms()
+            val qEst = estimateLobeQ(bestIdx)
+            val qSeeds = listOf(qEst * 0.65, qEst, qEst * 1.45, 1.41 * constraints.qScale)
+                .map { it.coerceIn(0.45, 6.5) }
+            val baseObj = objective()
             var bestFilter: PeqFilter? = null
-            var bestRms = baseRms
+            var bestObj = baseObj
 
-            for (q in qCandidates) {
-                for (gScale in listOf(0.75, 1.0)) {
+            for (q in qSeeds) {
+                for (gScale in listOf(0.7, 1.0)) {
                     val cand = PeqFilter(placed.size + 1, fc, (rawGain * gScale).coerceIn(-maxGain, maxGain), q, FilterType.PK)
-                    val rms = bandRms(cand)
-                    if (rms < bestRms) {
-                        bestRms = rms
+                    val obj = objective(cand)
+                    if (obj < bestObj) {
+                        bestObj = obj
                         bestFilter = cand
                     }
                 }
             }
-            if (bestFilter != null && bestRms < baseRms - 0.03) {
+            if (bestFilter != null && bestObj < baseObj - 0.05) {
                 placed += bestFilter
             } else {
                 break
             }
         }
 
-        // Step 3: Coordinate-descent joint refinement over (fc, gain, Q)
-        repeat(2) {
+        // Stage 3: Continuous adaptive-step joint refinement with numerical convergence criterion
+        var gainStep = 1.6
+        var freqLogStep = 0.14
+        var qLogStep = 0.28
+        var prevObj = objective()
+        for (iter in 0 until 12) {
+            var anyImproved = false
             for (k in placed.indices) {
                 var cur = placed[k]
-                var curRms = bandRms()
-                // Refine gain
-                for (dg in listOf(-1.2, -0.5, 0.5, 1.2)) {
-                    val cand = cur.copy(gainDb = (cur.gainDb + dg).coerceIn(-maxGain, maxGain))
-                    val r = bandRms(cand, replaceIdx = k)
-                    if (r < curRms) { cur = cand; curRms = r }
+                var curObj = objective()
+
+                // Continuous gain step
+                for (dir in listOf(-1.0, 1.0)) {
+                    val ng = (cur.gainDb + dir * gainStep).coerceIn(-maxGain, maxGain)
+                    val cand = cur.copy(gainDb = ng)
+                    val o = objective(cand, replaceIdx = k)
+                    if (o < curObj - 1e-4) { cur = cand; curObj = o; anyImproved = true }
                 }
-                // Refine frequency for PK filters
-                if (cur.type == FilterType.PK) {
-                    for (ratio in listOf(0.88, 0.94, 1.06, 1.14)) {
-                        val nf = (cur.frequencyHz * ratio).coerceIn(minFreq, maxFreq)
-                        val cand = cur.copy(frequencyHz = nf)
-                        val r = bandRms(cand, replaceIdx = k)
-                        if (r < curRms) { cur = cand; curRms = r }
-                    }
-                    // Refine Q
-                    for (qMul in listOf(0.75, 1.35)) {
-                        val nq = (cur.q * qMul).coerceIn(0.45, 7.5)
-                        val cand = cur.copy(q = nq)
-                        val r = bandRms(cand, replaceIdx = k)
-                        if (r < curRms) { cur = cand; curRms = r }
-                    }
+
+                // Continuous log-frequency step (PK and shelves within safe bounds)
+                val fLo = when (cur.type) {
+                    FilterType.LSC -> max(40.0, minFreq)
+                    FilterType.HSC -> max(3500.0, minFreq)
+                    FilterType.PK -> minFreq
+                }
+                val fHi = when (cur.type) {
+                    FilterType.LSC -> min(250.0, maxFreq)
+                    FilterType.HSC -> min(14000.0, maxFreq)
+                    FilterType.PK -> maxFreq
+                }
+                for (dir in listOf(-1.0, 1.0)) {
+                    val nf = (cur.frequencyHz * exp(dir * freqLogStep)).coerceIn(fLo, fHi)
+                    val cand = cur.copy(frequencyHz = nf)
+                    val o = objective(cand, replaceIdx = k)
+                    if (o < curObj - 1e-4) { cur = cand; curObj = o; anyImproved = true }
+                }
+
+                // Continuous log-Q step
+                val qLo = if (cur.type == FilterType.PK) 0.45 else 0.50
+                val qHi = if (cur.type == FilterType.PK) 6.50 else 1.20
+                for (dir in listOf(-1.0, 1.0)) {
+                    val nq = (cur.q * exp(dir * qLogStep)).coerceIn(qLo, qHi)
+                    val cand = cur.copy(q = nq)
+                    val o = objective(cand, replaceIdx = k)
+                    if (o < curObj - 1e-4) { cur = cand; curObj = o; anyImproved = true }
                 }
                 placed[k] = cur
             }
+            val nextObj = objective()
+            val delta = prevObj - nextObj
+            prevObj = nextObj
+            if (!anyImproved || delta < 0.002) {
+                gainStep *= 0.5
+                freqLogStep *= 0.5
+                qLogStep *= 0.5
+                if (gainStep < 0.05) break
+            }
+        }
+
+        // Stage 4: Redundant filter pruning pass
+        var idxPrune = placed.lastIndex
+        while (idxPrune >= 0 && placed.size > 1) {
+            val withAll = objective()
+            val without = objective(excludeIdx = idxPrune)
+            if (without <= withAll + 0.02 || abs(placed[idxPrune].gainDb) < 0.35) {
+                placed.removeAt(idxPrune)
+            }
+            idxPrune--
         }
 
         val activeFilters = placed
-            .filter { abs(it.gainDb) >= 0.40 }
+            .filter { abs(it.gainDb) >= 0.35 }
             .sortedBy { it.frequencyHz }
             .mapIndexed { idx, f -> f.copy(index = idx + 1) }
 
-        var maxPositiveBoost = 0.0
-        for (i in 0 until 480) {
-            val f = 20.0 * exp(i.toDouble() / 479.0 * ln(20000.0 / 20.0))
-            val resp = combinedResponseDb(f, activeFilters)
-            if (resp > maxPositiveBoost) maxPositiveBoost = resp
+        val peakBoost = computePeakPositiveBoostDb(activeFilters)
+        val preampDb = if (peakBoost > 0.0) -(peakBoost + 0.10) else 0.0
+
+        // Independently validate final RMS metrics on a dense 1000-point log grid
+        fun computeDenseRms(loHz: Double, hiHz: Double, withEq: Boolean): Double {
+            val nDense = 1000
+            var sumSq = 0.0
+            for (i in 0 until nDense) {
+                val f = loHz * exp(i.toDouble() / (nDense - 1) * ln(hiHz / loHz))
+                val err = CurveMath.interpolate(wanted, f) - CurveMath.interpolate(measured, f)
+                val eq = if (withEq) combinedResponseDb(f, activeFilters) else 0.0
+                val r = err - eq
+                sumSq += r * r
+            }
+            return sqrt(sumSq / nDense)
         }
 
-        val rmsBefore = sqrt(targetError.map { it * it }.average())
-        val rmsAfter = sqrt((0 until gridSize).map { i ->
-            val residual = targetError[i] - combinedResponseDb(evalGrid[i], activeFilters)
-            residual * residual
-        }.average())
-
         return PeqResult(
-            preampDb = if (maxPositiveBoost > 0.0) -maxPositiveBoost else 0.0,
+            preampDb = preampDb,
             filters = activeFilters,
-            rmsErrorBeforeDb = rmsBefore,
-            rmsErrorAfterDb = rmsAfter
+            rmsErrorBeforeDb = computeDenseRms(minFreq, maxFreq, withEq = false),
+            rmsErrorAfterDb = computeDenseRms(minFreq, maxFreq, withEq = true),
+            overlapMinHz = overlap.minHz,
+            overlapMaxHz = overlap.maxHz,
+            fullBandRmsAfterDb = computeDenseRms(overlap.minHz, overlap.maxHz, withEq = true),
+            referenceHz = overlap.referenceHz
         )
     }
 
     fun parametricText(result: PeqResult): String = buildString {
-        appendLine("# Squig Native - Free-frequency biquad PEQ")
-        appendLine("# Preamp calculated from exact combined biquad peak gain (48 kHz)")
+        appendLine("# Squig Native - Regularized biquad PEQ")
+        appendLine("# Validated overlap: ${format(result.overlapMinHz)} - ${format(result.overlapMaxHz)} Hz")
+        appendLine("# Preamp includes 0.10 dB headroom margin from dense + golden-section peak search (48 kHz)")
         appendLine("Preamp: " + format(result.preampDb) + " dB")
         result.filters.forEach { filter ->
             appendLine(
@@ -546,16 +778,31 @@ object EqGenerator {
     }
 
     fun graphicEqText(measurement: ResponseCurve, target: ResponseCurve): String {
-        val measured = CurveMath.normalizeAt(measurement.activePoints)
-        val wanted = CurveMath.normalizeAt(target.activePoints)
-        val values = (0 until 127).map { index ->
+        val rawMeas = measurement.activePoints
+        val rawTarget = target.activePoints
+        val overlap = CurveMath.commonFrequencyRange(rawMeas, rawTarget, preferredRefHz = 500.0)
+        val measured = CurveMath.normalizeAt(CurveMath.smooth(rawMeas, 0.06f), overlap.referenceHz)
+        val wanted = CurveMath.normalizeAt(rawTarget, overlap.referenceHz)
+
+        var maxPositive = 0.0
+        val gains = (0 until 127).map { index ->
             val frequency = 20.0 * exp(index.toDouble() / 126.0 * ln(20000.0 / 20.0))
-            val gain = (CurveMath.interpolate(wanted, frequency) -
-                CurveMath.interpolate(measured, frequency)).coerceIn(-12.0, 12.0)
-            format(gain)
+            val gain = if (frequency in overlap.minHz..overlap.maxHz) {
+                (CurveMath.interpolate(wanted, frequency) - CurveMath.interpolate(measured, frequency))
+                    .coerceIn(-12.0, 12.0)
+            } else 0.0
+            if (gain > maxPositive) maxPositive = gain
+            gain
         }
-        return "# Squig Native - Wavelet / AutoEQ 127-band GraphicEQ\nGraphicEQ: " +
-            values.joinToString("; ")
+        val recommendedPreamp = if (maxPositive > 0.0) -(maxPositive + 0.10) else 0.0
+        val values = gains.map { format(it) }
+        return buildString {
+            appendLine("# Squig Native - Wavelet / AutoEQ 127-band GraphicEQ")
+            appendLine("# Validated overlap: ${format(overlap.minHz)} - ${format(overlap.maxHz)} Hz")
+            appendLine("# Recommended Preamp / Attenuation: ${format(recommendedPreamp)} dB")
+            append("GraphicEQ: ")
+            append(values.joinToString("; "))
+        }
     }
 
     private fun format(value: Double): String = String.format(Locale.US, "%.2f", value)

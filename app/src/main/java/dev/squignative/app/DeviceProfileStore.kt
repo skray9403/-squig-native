@@ -1,7 +1,10 @@
 package dev.squignative.app
 
 import android.content.Context
+import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.os.Build
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -52,6 +55,11 @@ object DeviceProfileStore {
 
     val DEFAULT_MODES = listOf("Default", "ANC On", "ANC Off", "Transparency", "Bass", "Vocal")
 
+    private val MEDIA_ATTRIBUTES: AudioAttributes = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_MEDIA)
+        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+        .build()
+
     fun describeDevice(device: AudioDeviceInfo): ConnectedAudioOutput? {
         val rawName = device.productName?.toString()?.trim().orEmpty()
         return when (device.type) {
@@ -72,12 +80,32 @@ object DeviceProfileStore {
             AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> {
                 ConnectedAudioOutput("wired:3.5mm", "3.5 mm Wired", "3.5 mm")
             }
+            AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> {
+                ConnectedAudioOutput("speaker:builtin", "Phone speaker", "Speaker")
+            }
             else -> null
         }
     }
 
+    /**
+     * Uses Android 13+ (API 33) AudioManager.getAudioDevicesForAttributes(USAGE_MEDIA) to detect
+     * the device actually receiving media playback rather than merely connected peripherals.
+     * Falls back to connected sink priority on Android 9–12.
+     */
+    fun detectActiveMediaOutput(audioManager: AudioManager): ConnectedAudioOutput {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val routed = runCatching { audioManager.getAudioDevicesForAttributes(MEDIA_ATTRIBUTES) }
+                .getOrNull()
+                .orEmpty()
+            val mapped = routed.mapNotNull(::describeDevice)
+            if (mapped.isNotEmpty()) {
+                return mapped.first()
+            }
+        }
+        return detectPreferredOutput(audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS))
+    }
+
     fun detectPreferredOutput(devices: Array<AudioDeviceInfo>): ConnectedAudioOutput {
-        // Priority: Bluetooth > USB-C > 3.5 mm Wired > Built-in Speaker
         val mapped = devices.filter { it.isSink }.mapNotNull(::describeDevice)
         mapped.firstOrNull { it.transport == "Bluetooth" }?.let { return it }
         mapped.firstOrNull { it.transport == "USB-C" }?.let { return it }
@@ -86,21 +114,20 @@ object DeviceProfileStore {
     }
 
     /**
-     * Resolves the most specific profile for the current (device, mode, volumePercent):
-     * 1. Device + exact Mode + exact VolumeTier (Low/Mid/High)
-     * 2. Device + exact Mode + Any volume
-     * 3. Device + Default mode + exact VolumeTier
-     * 4. Device + Default mode + Any volume
-     * 5. Global (unbound) + exact Mode + exact VolumeTier
-     * 6. Global (unbound) + exact Mode + Any volume
-     * 7. Fallback activeProfileId
+     * Strict profile resolution for (deviceKey, activeMode, volumePercent):
+     * - NEVER leaks a profile bound to another device or a different mode.
+     * - Priority:
+     *   1. Exact device + exact mode + exact VolumeTier (Low/Mid/High)
+     *   2. Exact device + exact mode + ANY volume
+     *   3. Global (unbound) + exact mode + exact VolumeTier
+     *   4. Global (unbound) + exact mode + ANY volume
+     *   5. Returns null if no valid profile matches (caller MUST clear activeProfile).
      */
     fun resolveBestProfile(
         profiles: List<SavedEqProfile>,
         deviceKey: String,
         activeMode: String,
-        volumePercent: Int,
-        fallbackProfileId: String?
+        volumePercent: Int
     ): SavedEqProfile? {
         val deviceProfiles = profiles.filter { it.boundDeviceKey == deviceKey }
         if (deviceProfiles.isNotEmpty()) {
@@ -112,24 +139,8 @@ object DeviceProfileStore {
             deviceProfiles.firstOrNull {
                 it.modeName.equals(activeMode, ignoreCase = true) && it.volumeTier == VolumeTier.ANY
             }?.let { return it }
-
-            deviceProfiles.firstOrNull {
-                it.modeName.equals("Default", ignoreCase = true) &&
-                    it.volumeTier != VolumeTier.ANY && it.volumeTier.matches(volumePercent)
-            }?.let { return it }
-
-            deviceProfiles.firstOrNull {
-                it.volumeTier != VolumeTier.ANY && it.volumeTier.matches(volumePercent)
-            }?.let { return it }
-
-            deviceProfiles.firstOrNull {
-                it.modeName.equals("Default", ignoreCase = true)
-            }?.let { return it }
-
-            return deviceProfiles.first()
         }
 
-        // Check global (unbound) profiles matching mode & volume tier
         val globalProfiles = profiles.filter { it.boundDeviceKey == null }
         globalProfiles.firstOrNull {
             it.modeName.equals(activeMode, ignoreCase = true) &&
@@ -140,11 +151,24 @@ object DeviceProfileStore {
             it.modeName.equals(activeMode, ignoreCase = true) && it.volumeTier == VolumeTier.ANY
         }?.let { return it }
 
-        globalProfiles.firstOrNull {
-            it.volumeTier != VolumeTier.ANY && it.volumeTier.matches(volumePercent)
-        }?.let { return it }
+        return null
+    }
 
-        return profiles.firstOrNull { it.id == fallbackProfileId } ?: profiles.firstOrNull()
+    /**
+     * Strictly validates a manually selected profile against the current audio context
+     * (device binding, mode, and volume tier) so manual refresh never bypasses binding rules.
+     */
+    fun validateProfileForContext(
+        profile: SavedEqProfile?,
+        deviceKey: String,
+        activeMode: String,
+        volumePercent: Int
+    ): SavedEqProfile? {
+        if (profile == null) return null
+        val deviceOk = profile.boundDeviceKey == null || profile.boundDeviceKey == deviceKey
+        val modeOk = profile.modeName.equals(activeMode, ignoreCase = true)
+        val volOk = profile.volumeTier == VolumeTier.ANY || profile.volumeTier.matches(volumePercent)
+        return if (deviceOk && modeOk && volOk) profile else null
     }
 
     fun loadProfiles(context: Context): List<SavedEqProfile> {

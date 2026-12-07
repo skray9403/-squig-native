@@ -199,9 +199,11 @@ fun DspScreen(
                             )
                             Text(
                                 text = if (systemEqStatus.running) {
-                                    val stateTxt = if (systemEqStatus.eqEnabled) {
-                                        systemEqStatus.activeProfile?.name ?: "DSP Rack"
-                                    } else "Bypassed"
+                                    val stateTxt = when {
+                                        !systemEqStatus.hasEffectControl -> "Preempted by another EQ"
+                                        !systemEqStatus.eqEnabled -> "Bypassed"
+                                        else -> systemEqStatus.activeProfile?.name ?: "No matching profile"
+                                    }
                                     "$stateTxt · ${currentVolTier.shortLabel} ($displayedVol%)"
                                 } else "Off · 3.5 mm, USB-C & Bluetooth · ${currentVolTier.shortLabel} ($displayedVol%)",
                                 style = MaterialTheme.typography.bodySmall,

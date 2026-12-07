@@ -44,6 +44,8 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -297,7 +299,9 @@ fun EqScreen(
         }
     }
 
-    fun runAutoEq() {
+    var showRigMismatchDialog by remember { mutableStateOf(false) }
+
+    fun executeAutoEq() {
         val m = sourceCurve ?: return
         val t = targetCurve ?: return
         val constraints = EqConstraints(
@@ -308,7 +312,10 @@ fun EqScreen(
             allowLowShelf = allowLowShelf,
             allowHighShelf = allowHighShelf
         )
-        val res = EqGenerator.generate(m, t, constraints)
+        val res = runCatching { EqGenerator.generate(m, t, constraints) }.getOrElse { err ->
+            onShowMessage(err.message ?: "Could not solve AutoEQ for these curves.")
+            return
+        }
         solvedResult = res
         solvedPairKey = "${m.id}:${m.channelMode.name}|${t.id}:${t.channelMode.name}"
         abUseEq = true
@@ -316,10 +323,21 @@ fun EqScreen(
         onShowMessage("AutoEQ solved (${res.filters.size} bands).")
     }
 
+    fun runAutoEq() {
+        if (sourceRig != RigFamily.UNKNOWN && targetRig != RigFamily.UNKNOWN && sourceRig != targetRig) {
+            showRigMismatchDialog = true
+        } else {
+            executeAutoEq()
+        }
+    }
+
     fun applySolvedToSystemEq(bindToCurrentDevice: Boolean) {
         val m = sourceCurve ?: return
         val t = targetCurve ?: return
-        val res = solvedResult ?: EqGenerator.generate(m, t)
+        val res = solvedResult ?: runCatching { EqGenerator.generate(m, t) }.getOrElse { err ->
+            onShowMessage(err.message ?: "Could not solve AutoEQ for these curves.")
+            return
+        }
         solvedResult = res
         val out = if (systemEqStatus.running) systemEqStatus.connectedOutput else detectedOutput
         val profileName = "${m.name.take(18)} → ${t.name.take(16)}"
@@ -359,8 +377,9 @@ fun EqScreen(
     }
 
     val postEqPoints = remember(sourceCurve, solvedResult) {
-        if (sourceCurve != null && solvedResult != null) {
-            EqGenerator.applyFilters(CurveMath.normalizeAt(sourceCurve.activePoints), solvedResult!!.filters)
+        val res = solvedResult
+        if (sourceCurve != null && res != null) {
+            EqGenerator.applyFilters(CurveMath.normalizeAt(sourceCurve.activePoints, res.referenceHz), res.filters)
         } else null
     }
 
@@ -397,11 +416,13 @@ fun EqScreen(
             lastHandledCopy = externalCopyTrigger
             val active = solvedResult ?: run {
                 if (sourceCurve != null && targetCurve != null) {
-                    val res = EqGenerator.generate(sourceCurve, targetCurve)
-                    solvedResult = res
-                    solvedPairKey = currentPairKey
-                    audioEngine.setPeq(res)
-                    res
+                    runCatching { EqGenerator.generate(sourceCurve, targetCurve) }.onFailure { err ->
+                        onShowMessage(err.message ?: "Could not solve AutoEQ for these curves.")
+                    }.getOrNull()?.also { res ->
+                        solvedResult = res
+                        solvedPairKey = currentPairKey
+                        audioEngine.setPeq(res)
+                    }
                 } else null
             }
             if (active != null) {
@@ -991,7 +1012,7 @@ fun EqScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("Volume normalization", style = MaterialTheme.typography.titleSmall)
                                 Text(
-                                    "Match A and B loudness automatically",
+                                    "Symmetric RMS level matching (A ↔ B)",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -1413,6 +1434,36 @@ fun EqScreen(
         }
 
         Spacer(Modifier.height(bottomPadding + 16.dp))
+    }
+
+    if (showRigMismatchDialog && sourceCurve != null && targetCurve != null) {
+        AlertDialog(
+            onDismissRequest = { showRigMismatchDialog = false },
+            title = { Text("Rig mismatch (${sourceRig.shortBadge} vs ${targetRig.shortBadge})") },
+            text = {
+                Text(
+                    "Your device was measured on ${sourceRig.label}, while the selected match uses ${targetRig.label}. " +
+                        "AutoEQ across different measurement rigs can skew ear-gain and treble above 3 kHz."
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showRigMismatchDialog = false
+                    executeAutoEq()
+                }) { Text("Run anyway") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showRigMismatchDialog = false
+                    rigMatchOnly = true
+                    if (rigMatchedLocalCurves.isNotEmpty()) {
+                        onSelectTargetId(rigMatchedLocalCurves.first().id)
+                    } else {
+                        triggerOnlineRigSearch("")
+                    }
+                }) { Text("Use Rig Match") }
+            }
+        )
     }
 
     manualGuide?.let { guide ->

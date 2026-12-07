@@ -45,14 +45,16 @@ data class SystemEqStatus(
     val volumePercent: Int = 50,
     val activeProfile: SavedEqProfile? = null,
     val attachedSessionCount: Int = 0,
-    val hasDumpPermission: Boolean = false
+    val hasDumpPermission: Boolean = false,
+    val hasEffectControl: Boolean = true
 )
 
 /**
  * Full Wavelet + Poweramp-style System-Wide Equalizer Foreground Service:
- * - Prevents double-processing: automatically bypasses global session 0 whenever a dedicated
- *   player audio session (> 0) is attached so earphones never lose double preamp volume.
- * - Automatically yields while A/B Sound Lab is playing so A (Raw) vs B (EQ) is 100% pure.
+ * - Strict profile resolution: clears activeProfile to null when no matching device/mode/volume profile exists.
+ * - Uses API 33+ getAudioDevicesForAttributes for accurate routed media output detection.
+ * - Reconciles & prunes stale dumpsys sessions so dead sessions never leave global fallback muted.
+ * - Monitors DynamicsProcessing.hasControl() ownership and exposes it in SystemEqStatus.
  */
 class SystemEqService : Service() {
     companion object {
@@ -133,7 +135,7 @@ class SystemEqService : Service() {
         fun probeCurrentOutput(context: Context): ConnectedAudioOutput {
             val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
                 ?: return ConnectedAudioOutput("speaker:builtin", "Phone speaker", "Speaker")
-            return DeviceProfileStore.detectPreferredOutput(am.getDevices(AudioManager.GET_DEVICES_OUTPUTS))
+            return DeviceProfileStore.detectActiveMediaOutput(am)
         }
 
         fun probeVolumePercent(context: Context): Int {
@@ -146,6 +148,8 @@ class SystemEqService : Service() {
 
     private data class SessionChain(
         val dp: DynamicsProcessing,
+        val fromDump: Boolean,
+        var hasControl: Boolean = true,
         var reverb: PresetReverb? = null,
         @Suppress("DEPRECATION")
         var virtualizer: Virtualizer? = null
@@ -177,7 +181,7 @@ class SystemEqService : Service() {
             if (sessionId <= 0 || sessionId == AudioAbEngine.activeAbSessionId) return
             when (action) {
                 AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION -> {
-                    attachToSession(sessionId)
+                    attachToSession(sessionId, fromDump = false)
                     applyProfileToAllSessions()
                     publishStatus()
                 }
@@ -208,10 +212,8 @@ class SystemEqService : Service() {
         autoSwitchEnabled = DeviceProfileStore.loadAutoSwitchEnabled(this)
         activeMode = DeviceProfileStore.loadActiveMode(this)
         volumePercent = currentMusicVolumePercent()
+        connectedOutput = DeviceProfileStore.detectActiveMediaOutput(audioManager)
         loadActiveProfileFromStore()
-        connectedOutput = DeviceProfileStore.detectPreferredOutput(
-            audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-        )
 
         val filter = IntentFilter().apply {
             addAction(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION)
@@ -226,7 +228,7 @@ class SystemEqService : Service() {
         }
         audioManager.registerAudioDeviceCallback(deviceCallback, mainHandler)
 
-        attachToSession(0)
+        attachToSession(0, fromDump = false)
         autoMatchProfileIfEnabled()
         applyProfileToAllSessions()
         startEnhancedDumpPollingIfPermitted()
@@ -258,7 +260,12 @@ class SystemEqService : Service() {
                 autoSwitchEnabled = DeviceProfileStore.loadAutoSwitchEnabled(this)
                 activeMode = DeviceProfileStore.loadActiveMode(this)
                 volumePercent = currentMusicVolumePercent()
-                loadActiveProfileFromStore()
+                connectedOutput = DeviceProfileStore.detectActiveMediaOutput(audioManager)
+                if (autoSwitchEnabled) {
+                    resolveProfileForCurrentContext()
+                } else {
+                    loadActiveProfileFromStore()
+                }
                 applyProfileToAllSessions()
                 startEnhancedDumpPollingIfPermitted()
             }
@@ -267,6 +274,7 @@ class SystemEqService : Service() {
                 autoSwitchEnabled = DeviceProfileStore.loadAutoSwitchEnabled(this)
                 activeMode = DeviceProfileStore.loadActiveMode(this)
                 volumePercent = currentMusicVolumePercent()
+                connectedOutput = DeviceProfileStore.detectActiveMediaOutput(audioManager)
                 loadActiveProfileFromStore()
                 autoMatchProfileIfEnabled()
                 applyProfileToAllSessions()
@@ -292,6 +300,10 @@ class SystemEqService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    /**
+     * Reconciles active audio sessions from dumpsys: attaches newly discovered active sessions
+     * AND prunes previously dump-discovered sessions that are no longer active.
+     */
     private fun startEnhancedDumpPollingIfPermitted() {
         if (dumpTask != null || !hasDumpPermission(this)) return
         dumpTask = dumpExecutor.scheduleWithFixedDelay({
@@ -313,19 +325,26 @@ class SystemEqService : Service() {
                     }
                 }
                 proc.destroy()
-                if (discovered.isNotEmpty()) {
-                    mainHandler.post {
-                        var added = false
-                        discovered.forEach { sid ->
-                            if (!sessionChains.containsKey(sid)) {
-                                attachToSession(sid)
-                                added = true
-                            }
+                mainHandler.post {
+                    var changed = false
+                    // Prune stale dump-discovered sessions that are no longer active
+                    val staleIds = sessionChains.entries
+                        .filter { it.key > 0 && it.value.fromDump && it.key !in discovered }
+                        .map { it.key }
+                    staleIds.forEach { sid ->
+                        releaseSession(sid)
+                        changed = true
+                    }
+                    // Attach newly discovered active sessions
+                    discovered.forEach { sid ->
+                        if (!sessionChains.containsKey(sid)) {
+                            attachToSession(sid, fromDump = true)
+                            changed = true
                         }
-                        if (added) {
-                            applyProfileToAllSessions()
-                            publishStatus()
-                        }
+                    }
+                    if (changed) {
+                        applyProfileToAllSessions()
+                        publishStatus()
                     }
                 }
             }
@@ -354,9 +373,7 @@ class SystemEqService : Service() {
     }
 
     private fun refreshConnectedOutput() {
-        val next = DeviceProfileStore.detectPreferredOutput(
-            audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-        )
+        val next = DeviceProfileStore.detectActiveMediaOutput(audioManager)
         if (next.deviceKey != connectedOutput.deviceKey) {
             connectedOutput = next
             volumePercent = currentMusicVolumePercent()
@@ -370,7 +387,13 @@ class SystemEqService : Service() {
     private fun loadActiveProfileFromStore() {
         val profiles = DeviceProfileStore.loadProfiles(this)
         val activeId = DeviceProfileStore.loadActiveProfileId(this)
-        activeProfile = profiles.firstOrNull { it.id == activeId } ?: profiles.firstOrNull()
+        val candidate = profiles.firstOrNull { it.id == activeId }
+        activeProfile = DeviceProfileStore.validateProfileForContext(
+            profile = candidate,
+            deviceKey = connectedOutput.deviceKey,
+            activeMode = activeMode,
+            volumePercent = volumePercent
+        )
     }
 
     private fun autoMatchProfileIfEnabled() {
@@ -378,23 +401,24 @@ class SystemEqService : Service() {
         resolveProfileForCurrentContext()
     }
 
+    /**
+     * Strictly resolves a profile for (connectedOutput, activeMode, volumePercent).
+     * Explicitly clears activeProfile to null if no valid match exists so an unrelated
+     * device or mode profile is never left applied.
+     */
     private fun resolveProfileForCurrentContext() {
         val profiles = DeviceProfileStore.loadProfiles(this)
-        val fallbackId = DeviceProfileStore.loadActiveProfileId(this)
         val matched = DeviceProfileStore.resolveBestProfile(
             profiles = profiles,
             deviceKey = connectedOutput.deviceKey,
             activeMode = activeMode,
-            volumePercent = volumePercent,
-            fallbackProfileId = fallbackId
+            volumePercent = volumePercent
         )
-        if (matched != null) {
-            activeProfile = matched
-            DeviceProfileStore.savePrefs(this, matched.id, dspConfig.limiterEnabled, autoSwitchEnabled)
-        }
+        activeProfile = matched
+        DeviceProfileStore.savePrefs(this, matched?.id, dspConfig.limiterEnabled, autoSwitchEnabled)
     }
 
-    private fun attachToSession(sessionId: Int) {
+    private fun attachToSession(sessionId: Int, fromDump: Boolean) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
         if (sessionId > 0 && sessionId == AudioAbEngine.activeAbSessionId) return
         if (sessionChains.containsKey(sessionId)) return
@@ -422,7 +446,11 @@ class SystemEqService : Service() {
             val dp = DynamicsProcessing(0, sessionId, cfg).apply {
                 enabled = false
             }
-            val chain = SessionChain(dp = dp)
+            val chain = SessionChain(dp = dp, fromDump = fromDump, hasControl = dp.hasControl())
+            dp.setControlStatusListener { _, controlGranted ->
+                chain.hasControl = controlGranted
+                mainHandler.post { publishStatus() }
+            }
             sessionChains[sessionId] = chain
         }
     }
@@ -439,8 +467,6 @@ class SystemEqService : Service() {
 
     private fun applyProfileToAllSessions() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
-        // Avoid double-processing: if any dedicated player session (> 0) is attached,
-        // keep global mix (session 0) disabled so preamp/EQ is never applied twice!
         val hasDedicatedPlayer = sessionChains.keys.any { it > 0 }
         val iterator = sessionChains.entries.iterator()
         while (iterator.hasNext()) {
@@ -458,6 +484,7 @@ class SystemEqService : Service() {
     private fun applyProfileToChain(sessionId: Int, chain: SessionChain, forceDisable: Boolean) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
         val dp = chain.dp
+        chain.hasControl = runCatching { dp.hasControl() }.getOrDefault(false)
         val profile = activeProfile
         val cfg = dspConfig
         val shouldEnable = !forceDisable && eqEnabled && DspRackMath.hasAnyActiveEffect(profile, cfg)
@@ -504,6 +531,12 @@ class SystemEqService : Service() {
         }
         dp.setMbcAllChannelsTo(mbc)
 
+        val safePostGain = cfg.limiterPostGainDb.coerceIn(-6f, 6f)
+        val safeThreshold = if (cfg.autoPreampEnabled && safePostGain > 0f) {
+            cfg.limiterThresholdDb.coerceIn(-20f, -safePostGain - 0.1f)
+        } else {
+            cfg.limiterThresholdDb.coerceIn(-20f, 0f)
+        }
         val limiter = DynamicsProcessing.Limiter(
             true,
             cfg.limiterEnabled && shouldEnable,
@@ -511,8 +544,8 @@ class SystemEqService : Service() {
             cfg.limiterAttackMs.coerceIn(1f, 50f),
             cfg.limiterReleaseMs.coerceIn(10f, 300f),
             cfg.limiterRatio.coerceIn(1f, 10f),
-            cfg.limiterThresholdDb.coerceIn(-20f, 0f),
-            cfg.limiterPostGainDb.coerceIn(-6f, 6f)
+            safeThreshold,
+            safePostGain
         )
         dp.setLimiterAllChannelsTo(limiter)
         dp.enabled = shouldEnable
@@ -542,6 +575,7 @@ class SystemEqService : Service() {
     }
 
     private fun publishStatus() {
+        val anyControl = sessionChains.values.isEmpty() || sessionChains.values.any { it.hasControl }
         _status.value = SystemEqStatus(
             running = true,
             eqEnabled = eqEnabled,
@@ -552,7 +586,8 @@ class SystemEqService : Service() {
             volumePercent = volumePercent,
             activeProfile = activeProfile,
             attachedSessionCount = sessionChains.size,
-            hasDumpPermission = hasDumpPermission(this)
+            hasDumpPermission = hasDumpPermission(this),
+            hasEffectControl = anyControl
         )
         SystemEqTileService.requestRefresh(this)
     }

@@ -1,6 +1,9 @@
 package dev.squignative.app
 
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.ln
 
 enum class EqExportTarget(
     val title: String,
@@ -37,9 +40,6 @@ data class FixedEqBand(
 
 object EqExportEngine {
     private val jblFrequencies = listOf(32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000)
-
-    // RoseLink's currently public information does not confirm a custom EQ layout.
-    // This generic ten-band reference is deliberately labelled as unverified.
     private val roseLinkReferenceFrequencies = listOf(31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000)
 
     fun create(
@@ -72,13 +72,93 @@ object EqExportEngine {
         }
     }
 
-    fun toFixedBands(result: PeqResult, frequencies: List<Int>): List<FixedEqBand> =
-        frequencies.map { frequency ->
-            FixedEqBand(
-                frequencyHz = frequency,
-                gainDb = EqGenerator.combinedResponseDb(frequency.toDouble(), result.filters)
-            )
+    /**
+     * Solves the damped least-squares inverse problem for overlapping fixed-band graphic EQ
+     * (modeling each band as an octave-spaced Q=1.41 peaking filter) so the summed fixed-band
+     * response matches the target PEQ curve across 20 Hz - 20 kHz rather than naive point sampling.
+     */
+    fun toFixedBands(result: PeqResult, frequencies: List<Int>, bandQ: Double = 1.41): List<FixedEqBand> {
+        if (frequencies.isEmpty()) return emptyList()
+        val m = frequencies.size
+        val nGrid = 160
+        val gridFreqs = DoubleArray(nGrid) { i ->
+            20.0 * exp(i.toDouble() / (nGrid - 1) * ln(20000.0 / 20.0))
         }
+        val desired = DoubleArray(nGrid) { i ->
+            EqGenerator.combinedResponseDb(gridFreqs[i], result.filters)
+        }
+
+        // Design matrix A[i][j] = response of band j at grid frequency i for +1 dB gain
+        val aMat = Array(nGrid) { i ->
+            DoubleArray(m) { j ->
+                EqGenerator.peakingMagnitudeDb(gridFreqs[i], frequencies[j].toDouble(), 1.0, bandQ)
+            }
+        }
+
+        // Solve (A^T A + lambda * I) g = A^T y via Gaussian elimination with partial pivoting
+        val lambda = 0.08
+        val ata = Array(m) { r ->
+            DoubleArray(m) { c ->
+                var s = if (r == c) lambda else 0.0
+                for (i in 0 until nGrid) s += aMat[i][r] * aMat[i][c]
+                s
+            }
+        }
+        val aty = DoubleArray(m) { r ->
+            var s = 0.0
+            for (i in 0 until nGrid) s += aMat[i][r] * desired[i]
+            s
+        }
+
+        val gains = solveLinearSystem(ata, aty).map { it.coerceIn(-12.0, 12.0) }.toDoubleArray()
+
+        // 2 Gauss-Newton refinement steps on exact nonlinear biquad sum
+        repeat(2) {
+            val residual = DoubleArray(nGrid) { i ->
+                var sum = 0.0
+                for (j in 0 until m) {
+                    sum += EqGenerator.peakingMagnitudeDb(gridFreqs[i], frequencies[j].toDouble(), gains[j], bandQ)
+                }
+                desired[i] - sum
+            }
+            val atRes = DoubleArray(m) { r ->
+                var s = 0.0
+                for (i in 0 until nGrid) s += aMat[i][r] * residual[i]
+                s
+            }
+            val delta = solveLinearSystem(ata.map { it.copyOf() }.toTypedArray(), atRes)
+            for (j in 0 until m) {
+                gains[j] = (gains[j] + delta[j] * 0.7).coerceIn(-12.0, 12.0)
+            }
+        }
+
+        return frequencies.mapIndexed { idx, freq ->
+            FixedEqBand(frequencyHz = freq, gainDb = gains[idx])
+        }
+    }
+
+    private fun solveLinearSystem(a: Array<DoubleArray>, b: DoubleArray): DoubleArray {
+        val n = b.size
+        val mat = Array(n) { r -> DoubleArray(n + 1) { c -> if (c < n) a[r][c] else b[r] } }
+        for (col in 0 until n) {
+            var pivot = col
+            for (r in col + 1 until n) {
+                if (abs(mat[r][col]) > abs(mat[pivot][col])) pivot = r
+            }
+            if (pivot != col) {
+                val tmp = mat[col]; mat[col] = mat[pivot]; mat[pivot] = tmp
+            }
+            val diag = mat[col][col]
+            if (abs(diag) < 1e-12) continue
+            for (c in col..n) mat[col][c] /= diag
+            for (r in 0 until n) {
+                if (r == col) continue
+                val factor = mat[r][col]
+                for (c in col..n) mat[r][c] -= factor * mat[col][c]
+            }
+        }
+        return DoubleArray(n) { i -> mat[i][n] }
+    }
 
     private fun moondrop(result: PeqResult): EqExportDocument {
         val active = result.filters.take(10)
@@ -116,13 +196,16 @@ object EqExportEngine {
         heading: String
     ): EqExportDocument {
         val bands = toFixedBands(result, frequencies)
-        val maxPositive = bands.maxOfOrNull { it.gainDb }?.coerceAtLeast(0.0) ?: 0.0
-        val preamp = -maxPositive
+        val fixedFilters = bands.mapIndexed { i, b ->
+            PeqFilter(i + 1, b.frequencyHz.toDouble(), b.gainDb, 1.41, FilterType.PK)
+        }
+        val peakBoost = EqGenerator.computePeakPositiveBoostDb(fixedFilters)
+        val preamp = if (peakBoost > 0.0) -(peakBoost + 0.10) else 0.0
         val text = buildString {
             appendLine("# Squig Native · $heading")
             appendLine("# Source measurement: ${measurement.name}")
             appendLine("# Target: ${target.name}")
-            appendLine("# Approximation: ten fixed-band values sampled from the generated PEQ response.")
+            appendLine("# Optimized via damped least-squares biquad fit (Q=1.41 fixed bands).")
             if (destination == EqExportTarget.JBL_TUNE_520BT) {
                 appendLine("# Frequency centres: 32, 64, 125, 250, 500, 1k, 2k, 4k, 8k, 16k Hz")
             } else {
@@ -134,12 +217,10 @@ object EqExportEngine {
             }
         }
         val warnings = buildList {
-            add("Fixed-band conversion is approximate. It cannot preserve the original PEQ bandwidth or Q values.")
+            add("Fixed-band conversion uses least-squares fitting across overlapping bands; narrow Q peaks cannot be matched identically.")
             add("Preamp is a reference value; the companion app may not expose a preamp control.")
             if (destination == EqExportTarget.ROSELINK_OTHER) {
                 add("RoseLink custom EQ support, band centres and import format are not verified for the selected Other RoseSelsa model.")
-            } else {
-                add("JBL's companion app supports custom EQ for Tune 520BT, but this text is a manual-entry sheet, not a confirmed app-import file.")
             }
         }
         return EqExportDocument(destination, text, warnings)
