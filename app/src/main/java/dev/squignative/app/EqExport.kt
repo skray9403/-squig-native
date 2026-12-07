@@ -219,6 +219,9 @@ object EqExportEngine {
         val warnings = buildList {
             add("Fixed-band conversion uses least-squares fitting across overlapping bands; narrow Q peaks cannot be matched identically.")
             add("Preamp is a reference value; the companion app may not expose a preamp control.")
+            if (destination == EqExportTarget.JBL_TUNE_520BT) {
+                add("JBL Headphones app does not import EQ files; use these values as a manual-entry template.")
+            }
             if (destination == EqExportTarget.ROSELINK_OTHER) {
                 add("RoseLink custom EQ support, band centres and import format are not verified for the selected Other RoseSelsa model.")
             }

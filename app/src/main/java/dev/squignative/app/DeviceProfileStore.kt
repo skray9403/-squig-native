@@ -55,10 +55,12 @@ object DeviceProfileStore {
 
     val DEFAULT_MODES = listOf("Default", "ANC On", "ANC Off", "Transparency", "Bass", "Vocal")
 
-    private val MEDIA_ATTRIBUTES: AudioAttributes = AudioAttributes.Builder()
-        .setUsage(AudioAttributes.USAGE_MEDIA)
-        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-        .build()
+    private val MEDIA_ATTRIBUTES: AudioAttributes by lazy {
+        AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+            .build()
+    }
 
     fun describeDevice(device: AudioDeviceInfo): ConnectedAudioOutput? {
         val rawName = device.productName?.toString()?.trim().orEmpty()
