@@ -288,6 +288,37 @@ fun EqScreen(
         }
     }
 
+    var showPairMatcherSheet by remember { mutableStateOf(false) }
+    var pairSearchLoading by remember { mutableStateOf(false) }
+    var pairSearchResult by remember { mutableStateOf<SquigCatalogRepository.RigPairSearchResult?>(null) }
+    var pairDownloadingKey by remember { mutableStateOf<String?>(null) }
+
+    fun triggerSameRigPairSearch() {
+        val src = sourceCurve ?: return
+        val tgt = targetCurve ?: return
+        showPairMatcherSheet = true
+        pairSearchLoading = true
+        pairSearchResult = null
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    SquigCatalogRepository.findSameRigPairs(
+                        context = context,
+                        sourceName = src.name,
+                        targetName = tgt.name,
+                        sourceRig = sourceRig,
+                        targetRig = targetRig,
+                        preferredSourceIds = enabledSourceIds
+                    )
+                }.getOrDefault(
+                    SquigCatalogRepository.RigPairSearchResult(emptyList(), emptyList(), emptyList())
+                )
+            }
+            pairSearchResult = res
+            pairSearchLoading = false
+        }
+    }
+
     var solvedResult by remember { mutableStateOf<PeqResult?>(null) }
     var solvedPairKey by remember { mutableStateOf<String?>(null) }
     val currentPairKey = remember(sourceCurve?.id, targetCurve?.id, sourceChannel, targetChannel) {
@@ -687,11 +718,12 @@ fun EqScreen(
                     } else if (targetRig != RigFamily.UNKNOWN && targetRig != sourceRig) {
                         item {
                             Surface(
+                                onClick = { triggerSameRigPairSearch() },
                                 shape = CircleShape,
                                 color = MaterialTheme.colorScheme.errorContainer
                             ) {
                                 Text(
-                                    text = "Rig mismatch: ${sourceRig.shortBadge} vs ${targetRig.shortBadge}",
+                                    text = "Rig mismatch: ${sourceRig.shortBadge} vs ${targetRig.shortBadge} · Match rig",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onErrorContainer,
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
@@ -1538,15 +1570,286 @@ fun EqScreen(
             dismissButton = {
                 TextButton(onClick = {
                     showRigMismatchDialog = false
-                    rigMatchOnly = true
-                    if (rigMatchedLocalCurves.isNotEmpty()) {
-                        onSelectTargetId(rigMatchedLocalCurves.first().id)
-                    } else {
-                        triggerOnlineRigSearch("")
-                    }
-                }) { Text("Use Rig Match") }
+                    triggerSameRigPairSearch()
+                }) { Text("Match rig") }
             }
         )
+    }
+
+    if (showPairMatcherSheet && sourceCurve != null && targetCurve != null) {
+        ModalBottomSheet(
+            onDismissRequest = { if (pairDownloadingKey == null) showPairMatcherSheet = false },
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Match rig for selected pair",
+                    style = MaterialTheme.typography.headlineSmall
+                )
+                Text(
+                    text = "${sourceCurve.name} (${sourceRig.shortBadge}) ↔ ${targetCurve.name} (${targetRig.shortBadge})",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                if (pairSearchLoading) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    Text(
+                        text = "Searching ${enabledSourceIds.size} databases for same-rig pairs…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    val res = pairSearchResult
+                    val pairs = res?.pairs.orEmpty()
+                    if (pairs.isNotEmpty()) {
+                        Text(
+                            text = "${pairs.size} same-rig ${if (pairs.size == 1) "pair" else "pairs"} found",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        pairs.forEach { pair ->
+                            val key = "${pair.rigFamily.name}|${pair.sourceDb.id}:${pair.sourceEntry.fileName}|${pair.targetDb.id}:${pair.targetEntry.fileName}"
+                            val srcTitle = "${pair.sourceEntry.brand} ${pair.sourceEntry.model}".trim()
+                            val tgtTitle = "${pair.targetEntry.brand} ${pair.targetEntry.model}".trim()
+                            Surface(
+                                shape = MaterialTheme.shapes.large,
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = if (pair.sameDatabase) MaterialTheme.colorScheme.primaryContainer
+                                            else MaterialTheme.colorScheme.secondaryContainer
+                                        ) {
+                                            Text(
+                                                text = if (pair.sameDatabase) "${pair.rigFamily.shortBadge} · Same DB"
+                                                else "${pair.rigFamily.shortBadge} · Same Rig",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (pair.sameDatabase) MaterialTheme.colorScheme.onPrimaryContainer
+                                                else MaterialTheme.colorScheme.onSecondaryContainer,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                        Button(
+                                            onClick = {
+                                                pairDownloadingKey = key
+                                                scope.launch {
+                                                    val loaded = withContext(Dispatchers.IO) {
+                                                        runCatching {
+                                                            val sCurve = SquigCatalogRepository.loadMeasurement(
+                                                                context, pair.sourceDb, pair.sourceEntry
+                                                            ).firstOrNull()
+                                                            val tCurve = SquigCatalogRepository.loadMeasurement(
+                                                                context, pair.targetDb, pair.targetEntry
+                                                            ).firstOrNull()
+                                                            if (sCurve != null && tCurve != null) sCurve to tCurve else null
+                                                        }.getOrNull()
+                                                    }
+                                                    pairDownloadingKey = null
+                                                    if (loaded != null) {
+                                                        onAddCurve(loaded.first)
+                                                        onAddCurve(loaded.second)
+                                                        onSelectMeasurementId(loaded.first.id)
+                                                        onSelectTargetId(loaded.second.id)
+                                                        showPairMatcherSheet = false
+                                                        onShowMessage("Loaded ${pair.rigFamily.shortBadge} pair: ${loaded.first.name} → ${loaded.second.name}")
+                                                    } else {
+                                                        onShowMessage("Could not download that pair right now.")
+                                                    }
+                                                }
+                                            },
+                                            enabled = pairDownloadingKey == null,
+                                            shape = CircleShape,
+                                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
+                                        ) {
+                                            Text(if (pairDownloadingKey == key) "Loading…" else "Use pair")
+                                        }
+                                    }
+                                    Text(
+                                        text = "My device: $srcTitle",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = pair.sourceDb.name,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = "Match to: $tgtTitle",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = pair.targetDb.name,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        Surface(
+                            shape = MaterialTheme.shapes.large,
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "No shared rig found for these exact two models",
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                Text(
+                                    text = "These two devices were measured on different coupler families (${sourceRig.shortBadge} vs ${targetRig.shortBadge}) and don't both appear on a common rig across your enabled databases.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                FilledTonalButton(
+                                    onClick = {
+                                        showPairMatcherSheet = false
+                                        rigMatchOnly = true
+                                        triggerOnlineRigSearch("")
+                                    },
+                                    shape = CircleShape,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Browse ${sourceRig.shortBadge} targets & models instead")
+                                }
+                            }
+                        }
+
+                        val tgtOnSrc = res?.targetOnSourceRig.orEmpty()
+                        if (tgtOnSrc.isNotEmpty()) {
+                            Text(
+                                text = "Matches for ${targetCurve.name} on ${sourceRig.shortBadge}",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            tgtOnSrc.forEach { (db, entry) ->
+                                val key = "t|${db.id}:${entry.fileName}"
+                                val label = "${entry.brand} ${entry.model}".trim()
+                                Surface(
+                                    shape = MaterialTheme.shapes.medium,
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(db.name, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        FilledTonalButton(
+                                            onClick = {
+                                                pairDownloadingKey = key
+                                                scope.launch {
+                                                    val loaded = withContext(Dispatchers.IO) {
+                                                        runCatching { SquigCatalogRepository.loadMeasurement(context, db, entry).firstOrNull() }.getOrNull()
+                                                    }
+                                                    pairDownloadingKey = null
+                                                    if (loaded != null) {
+                                                        onAddCurve(loaded)
+                                                        onSelectTargetId(loaded.id)
+                                                        showPairMatcherSheet = false
+                                                        onShowMessage("Loaded ${loaded.name} (${sourceRig.shortBadge})")
+                                                    }
+                                                }
+                                            },
+                                            enabled = pairDownloadingKey == null,
+                                            shape = CircleShape,
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                        ) {
+                                            Text(if (pairDownloadingKey == key) "…" else "Use")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        val srcOnTgt = res?.sourceOnTargetRig.orEmpty()
+                        if (srcOnTgt.isNotEmpty()) {
+                            Text(
+                                text = "Matches for ${sourceCurve.name} on ${targetRig.shortBadge}",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            srcOnTgt.forEach { (db, entry) ->
+                                val key = "s|${db.id}:${entry.fileName}"
+                                val label = "${entry.brand} ${entry.model}".trim()
+                                Surface(
+                                    shape = MaterialTheme.shapes.medium,
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(db.name, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        FilledTonalButton(
+                                            onClick = {
+                                                pairDownloadingKey = key
+                                                scope.launch {
+                                                    val loaded = withContext(Dispatchers.IO) {
+                                                        runCatching { SquigCatalogRepository.loadMeasurement(context, db, entry).firstOrNull() }.getOrNull()
+                                                    }
+                                                    pairDownloadingKey = null
+                                                    if (loaded != null) {
+                                                        onAddCurve(loaded)
+                                                        onSelectMeasurementId(loaded.id)
+                                                        showPairMatcherSheet = false
+                                                        onShowMessage("Loaded ${loaded.name} (${targetRig.shortBadge})")
+                                                    }
+                                                }
+                                            },
+                                            enabled = pairDownloadingKey == null,
+                                            shape = CircleShape,
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                        ) {
+                                            Text(if (pairDownloadingKey == key) "…" else "Use")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+        }
     }
 
     manualGuide?.let { guide ->

@@ -585,6 +585,161 @@ object SquigCatalogRepository {
         return matches
     }
 
+    data class SameRigPairMatch(
+        val rigFamily: RigFamily,
+        val sourceDb: SquigCatalogSource,
+        val sourceEntry: SquigCatalogEntry,
+        val targetDb: SquigCatalogSource,
+        val targetEntry: SquigCatalogEntry,
+        val score: Int,
+        val sameDatabase: Boolean
+    )
+
+    data class RigPairSearchResult(
+        val pairs: List<SameRigPairMatch>,
+        val targetOnSourceRig: List<Pair<SquigCatalogSource, SquigCatalogEntry>>,
+        val sourceOnTargetRig: List<Pair<SquigCatalogSource, SquigCatalogEntry>>
+    )
+
+    internal fun cleanDeviceQuery(raw: String): String =
+        raw.replace(Regex("""\s*[·•]\s*(L|R|Avg|Left|Right)$""", RegexOption.IGNORE_CASE), "").trim()
+
+    internal fun pairSameRigCandidates(
+        sourceQueryRaw: String,
+        targetQueryRaw: String,
+        sourceRig: RigFamily,
+        targetRig: RigFamily,
+        catalogBySource: List<Pair<SquigCatalogSource, List<SquigCatalogEntry>>>
+    ): RigPairSearchResult {
+        val srcQuery = cleanDeviceQuery(sourceQueryRaw)
+        val tgtQuery = cleanDeviceQuery(targetQueryRaw)
+        if (CatalogSearchMatcher.tokenize(srcQuery).isEmpty() || CatalogSearchMatcher.tokenize(tgtQuery).isEmpty()) {
+            return RigPairSearchResult(emptyList(), emptyList(), emptyList())
+        }
+
+        data class ScoredCandidate(
+            val source: SquigCatalogSource,
+            val entry: SquigCatalogEntry,
+            val score: Int
+        )
+
+        val srcByRig = mutableMapOf<RigFamily, MutableList<ScoredCandidate>>()
+        val tgtByRig = mutableMapOf<RigFamily, MutableList<ScoredCandidate>>()
+
+        for ((db, entries) in catalogBySource) {
+            if (db.rigFamily == RigFamily.UNKNOWN) continue
+            for (e in entries) {
+                val label = "${e.brand} ${e.model}".trim()
+                CatalogSearchMatcher.scoreMatch(srcQuery, label)?.let { sc ->
+                    srcByRig.getOrPut(db.rigFamily) { mutableListOf() }.add(ScoredCandidate(db, e, sc))
+                }
+                CatalogSearchMatcher.scoreMatch(tgtQuery, label)?.let { sc ->
+                    tgtByRig.getOrPut(db.rigFamily) { mutableListOf() }.add(ScoredCandidate(db, e, sc))
+                }
+            }
+        }
+
+        val pairs = mutableListOf<SameRigPairMatch>()
+        val allRigs = (srcByRig.keys intersect tgtByRig.keys)
+        for (rig in allRigs) {
+            val topSrc = srcByRig[rig].orEmpty()
+                .sortedBy { it.score }
+                .distinctBy { "${it.source.id}|${it.entry.brand.lowercase()}|${it.entry.model.lowercase()}" }
+                .take(4)
+            val topTgt = tgtByRig[rig].orEmpty()
+                .sortedBy { it.score }
+                .distinctBy { "${it.source.id}|${it.entry.brand.lowercase()}|${it.entry.model.lowercase()}" }
+                .take(4)
+
+            for (s in topSrc) {
+                for (t in topTgt) {
+                    val sameEntry = s.source.id == t.source.id &&
+                        s.entry.fileName.equals(t.entry.fileName, ignoreCase = true)
+                    if (sameEntry) continue
+                    val sameDb = s.source.id == t.source.id
+                    pairs += SameRigPairMatch(
+                        rigFamily = rig,
+                        sourceDb = s.source,
+                        sourceEntry = s.entry,
+                        targetDb = t.source,
+                        targetEntry = t.entry,
+                        score = s.score + t.score,
+                        sameDatabase = sameDb
+                    )
+                }
+            }
+        }
+
+        val rankedPairs = pairs
+            .sortedWith(
+                compareByDescending<SameRigPairMatch> { it.sameDatabase }
+                    .thenBy { it.score }
+                    .thenBy { it.rigFamily.ordinal }
+            )
+            .distinctBy {
+                "${it.rigFamily.name}|${it.sourceEntry.brand.lowercase()}|${it.sourceEntry.model.lowercase()}|" +
+                    "${it.targetEntry.brand.lowercase()}|${it.targetEntry.model.lowercase()}"
+            }
+            .take(12)
+
+        val targetOnSource = if (sourceRig != RigFamily.UNKNOWN) {
+            tgtByRig[sourceRig].orEmpty()
+                .sortedBy { it.score }
+                .distinctBy { "${it.source.id}|${it.entry.model.lowercase()}" }
+                .take(5)
+                .map { it.source to it.entry }
+        } else emptyList()
+
+        val sourceOnTarget = if (targetRig != RigFamily.UNKNOWN) {
+            srcByRig[targetRig].orEmpty()
+                .sortedBy { it.score }
+                .distinctBy { "${it.source.id}|${it.entry.model.lowercase()}" }
+                .take(5)
+                .map { it.source to it.entry }
+        } else emptyList()
+
+        return RigPairSearchResult(
+            pairs = rankedPairs,
+            targetOnSourceRig = targetOnSource,
+            sourceOnTargetRig = sourceOnTarget
+        )
+    }
+
+    /**
+     * Searches across all enabled browsable sources for same-rig measurement pairs
+     * matching the user's two currently selected devices.
+     */
+    suspend fun findSameRigPairs(
+        context: Context,
+        sourceName: String,
+        targetName: String,
+        sourceRig: RigFamily,
+        targetRig: RigFamily,
+        preferredSourceIds: List<String>
+    ): RigPairSearchResult = coroutineScope {
+        val ordered = (preferredSourceIds.mapNotNull(SquigCatalogSources::byId) +
+            SquigCatalogSources.all.filter { it.canBrowse })
+            .distinctBy { it.id }
+            .filter { it.canBrowse && it.rigFamily != RigFamily.UNKNOWN }
+
+        val loaded = ordered.map { src ->
+            async(Dispatchers.IO) {
+                val list = loadCachedCatalogue(context, src).ifEmpty {
+                    runCatching { refreshCatalogue(context, src) }.getOrDefault(emptyList())
+                }
+                src to list
+            }
+        }.awaitAll()
+
+        pairSameRigCandidates(
+            sourceQueryRaw = sourceName,
+            targetQueryRaw = targetName,
+            sourceRig = sourceRig,
+            targetRig = targetRig,
+            catalogBySource = loaded
+        )
+    }
+
     private fun parseCatalogue(source: SquigCatalogSource, json: String): List<SquigCatalogEntry> {
         val brands = JSONArray(json)
         val entries = mutableListOf<SquigCatalogEntry>()

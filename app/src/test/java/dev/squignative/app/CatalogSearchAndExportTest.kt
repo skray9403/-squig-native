@@ -71,4 +71,44 @@ class CatalogSearchAndExportTest {
         assertTrue("filk-hp" in ids)
         assertTrue("headphone-com-hp" in ids)
     }
+
+    @Test
+    fun sameRigPairMatcherFindsSharedRigPairsAndPrioritizesSameDatabase() {
+        val db5128 = SquigCatalogSources.byId("rtings-5128-hp")!!
+        val dbHms = SquigCatalogSources.byId("rtings-hms-hp")!!
+        val db711 = SquigCatalogSources.byId("super-review")!!
+
+        val catalog = listOf(
+            db5128 to listOf(
+                SquigCatalogEntry("", "JBL Tune 520BT", "JBL Tune 520BT.csv", db5128.id),
+                SquigCatalogEntry("", "Sennheiser HD 600", "Sennheiser HD 600.csv", db5128.id)
+            ),
+            dbHms to listOf(
+                SquigCatalogEntry("", "Sennheiser HD 600", "Sennheiser HD 600.csv", dbHms.id)
+            ),
+            db711 to listOf(
+                SquigCatalogEntry("Moondrop", "Space Travel 2", "Space Travel 2", db711.id)
+            )
+        )
+
+        val matched = SquigCatalogRepository.pairSameRigCandidates(
+            sourceQueryRaw = "JBL Tune 520BT",
+            targetQueryRaw = "Sennheiser HD 600",
+            sourceRig = RigFamily.BK_5128,
+            targetRig = RigFamily.HMS_II_3,
+            catalogBySource = catalog
+        )
+        assertEquals(1, matched.pairs.size)
+        assertEquals(RigFamily.BK_5128, matched.pairs.first().rigFamily)
+        assertTrue(matched.pairs.first().sameDatabase)
+
+        val unmatched = SquigCatalogRepository.pairSameRigCandidates(
+            sourceQueryRaw = "JBL Tune 520BT",
+            targetQueryRaw = "Moondrop Space Travel 2",
+            sourceRig = RigFamily.BK_5128,
+            targetRig = RigFamily.IEC_711,
+            catalogBySource = catalog
+        )
+        assertTrue(unmatched.pairs.isEmpty())
+    }
 }
