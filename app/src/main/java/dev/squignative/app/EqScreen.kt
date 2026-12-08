@@ -3,8 +3,11 @@ package dev.squignative.app
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.runtime.collectAsState
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.BluetoothConnected
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
@@ -967,6 +970,37 @@ fun EqScreen(
                     Spacer(Modifier.width(4.dp))
                     Text("Open DSP")
                 }
+            }
+
+            // 1-Click Hook to SpaceTravel Link (imports full PEQ and applies to connected earbuds/headset)
+            FilledTonalButton(
+                onClick = {
+                    val active = solvedResult ?: return@FilledTonalButton
+                    val apo = EqGenerator.parametricText(active)
+                    val uri = Uri.parse("spacetravellink://import-eq")
+                        .buildUpon()
+                        .appendQueryParameter("apo", apo)
+                        .appendQueryParameter("apply", "true")
+                        .build()
+                    val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    runCatching {
+                        context.startActivity(intent)
+                        onShowMessage("Sent full EQ to SpaceTravel Link!")
+                    }.onFailure {
+                        copyText("Equalizer APO", apo)
+                        onShowMessage("SpaceTravel Link not found — copied APO to clipboard.")
+                    }
+                },
+                enabled = solvedResult != null,
+                shape = CircleShape,
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(vertical = 11.dp)
+            ) {
+                Icon(Icons.Rounded.BluetoothConnected, contentDescription = null, modifier = Modifier.size(17.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("1-Click Send EQ to SpaceTravel Link", maxLines = 1)
             }
 
             // Native A/B Sound Tools Lab (Music + Pink Noise + Tone Generator)
