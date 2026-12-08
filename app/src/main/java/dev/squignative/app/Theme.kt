@@ -6,7 +6,10 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -214,6 +217,7 @@ fun groupedItemShape(index: Int, count: Int, outer: Dp = 16.dp, inner: Dp = 4.dp
  * Always Material 3 Expressive: automatically uses Android 12+ wallpaper Dynamic Color
  * with calibrated Light and standard M3 Dark fallbacks.
  */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun ExpressiveNativeTheme(
     darkTheme: Boolean,
@@ -241,8 +245,9 @@ fun ExpressiveNativeTheme(
         LocalMotionSpec provides MotionTokens.Default,
         LocalCurvePalette provides curvePalette
     ) {
-        MaterialTheme(
+        MaterialExpressiveTheme(
             colorScheme = scheme,
+            motionScheme = MotionScheme.expressive(),
             typography = ExpressiveTypography,
             shapes = ExpressiveShapes,
             content = content

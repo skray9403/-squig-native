@@ -35,9 +35,12 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.MenuAnchorType
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
@@ -1001,7 +1004,7 @@ object CatalogSearchMatcher {
 
 private fun normalizeSearchText(raw: String): String = CatalogSearchMatcher.normalize(raw)
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun SquigCatalogScreen(
     enabledSourceIds: List<String>,
@@ -1350,7 +1353,7 @@ fun SquigCatalogScreen(
                 }
 
                 if (loading) {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    ExpressiveLoadingBar(label = "Syncing catalogues…")
                 }
 
                 error?.let { err ->
@@ -1378,9 +1381,24 @@ fun SquigCatalogScreen(
                             }
                         }
                     }
-                } else if (selectedTab == CatalogTab.MEASUREMENTS) {
+                } else {
+                    val pullState = rememberPullToRefreshState()
+                    PullToRefreshBox(
+                        isRefreshing = loading,
+                        onRefresh = { scope.launch { loadAllSources(forceNetwork = true) } },
+                        state = pullState,
+                        indicator = {
+                            PullToRefreshDefaults.LoadingIndicator(
+                                state = pullState,
+                                isRefreshing = loading,
+                                modifier = Modifier.align(Alignment.TopCenter)
+                            )
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                    if (selectedTab == CatalogTab.MEASUREMENTS) {
                     LazyColumn(
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.fillMaxSize(),
                         verticalArrangement = Arrangement.spacedBy(3.dp),
                         contentPadding = PaddingValues(bottom = AppSpacing.dockClearance + AppSpacing.xl)
                     ) {
@@ -1396,7 +1414,7 @@ fun SquigCatalogScreen(
                             Surface(
                                 shape = groupedItemShape(index, filteredMeasurements.size, outer = 16.dp, inner = 4.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier.fillMaxWidth().animateItem()
                             ) {
                                 Row(
                                     modifier = Modifier
@@ -1479,9 +1497,9 @@ fun SquigCatalogScreen(
                             }
                         }
                     }
-                } else {
+                    } else {
                     LazyColumn(
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.fillMaxSize(),
                         verticalArrangement = Arrangement.spacedBy(3.dp),
                         contentPadding = PaddingValues(bottom = AppSpacing.dockClearance + AppSpacing.xl)
                     ) {
@@ -1497,7 +1515,7 @@ fun SquigCatalogScreen(
                             Surface(
                                 shape = groupedItemShape(index, filteredTargets.size, outer = 16.dp, inner = 4.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier.fillMaxWidth().animateItem()
                             ) {
                                 Row(
                                     modifier = Modifier
@@ -1572,13 +1590,15 @@ fun SquigCatalogScreen(
                         if (filteredTargets.isEmpty() && !loading) {
                             item {
                                 Text(
-                                    text = "No targets discovered yet. Tap Refresh or use Import file in the top bar.",
+                                    text = "No targets discovered yet. Pull to refresh or use Import file in the top bar.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(AppSpacing.md)
                                 )
                             }
                         }
+                    }
+                    }
                     }
                 }
             }

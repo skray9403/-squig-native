@@ -238,16 +238,20 @@ private fun ExpressiveSliderRow(
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                Text(
+                OdometerText(
                     text = formatted,
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary
                 )
             }
-            Slider(
+            ExpressiveDspSlider(
                 value = value,
                 onValueChange = onValueChange,
-                valueRange = range
+                valueRange = range,
+                detentValue = if (range.start < 0f && range.endInclusive > 0f) 0f else null,
+                valueFormatter = { v ->
+                    String.format(Locale.US, if (v >= 0f) "+%.1f dB" else "%.1f dB", v)
+                }
             )
         }
     }

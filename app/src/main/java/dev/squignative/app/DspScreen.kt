@@ -212,7 +212,7 @@ fun DspScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Switch(
+                        ExpressiveSwitch(
                             checked = systemEqStatus.running,
                             onCheckedChange = { on ->
                                 detectedOutput = SystemEqService.probeCurrentOutput(context)
@@ -314,7 +314,7 @@ fun DspScreen(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Limiter", style = MaterialTheme.typography.bodySmall)
-                        Switch(
+                        ExpressiveSwitch(
                             checked = dspConfig.limiterEnabled,
                             onCheckedChange = { on ->
                                 dspConfig = dspConfig.copy(limiterEnabled = on)
@@ -326,7 +326,7 @@ fun DspScreen(
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Auto-switch", style = MaterialTheme.typography.bodySmall)
-                        Switch(
+                        ExpressiveSwitch(
                             checked = autoSwitchEnabled,
                             onCheckedChange = { on ->
                                 autoSwitchEnabled = on

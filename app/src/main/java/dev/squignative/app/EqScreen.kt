@@ -52,6 +52,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenu
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -60,7 +61,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.MenuAnchorType
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SegmentedButton
@@ -80,6 +81,12 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import kotlin.math.exp
+import kotlin.math.ln
+import kotlin.math.sqrt
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
@@ -121,7 +128,7 @@ private data class ManualGuideState(
 
 private enum class SoundMode { NONE, MUSIC, PINK_NOISE, TONE }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun EqScreen(
     curves: List<ResponseCurve>,
@@ -516,7 +523,7 @@ fun EqScreen(
                     shape = MaterialTheme.shapes.medium,
                     colors = tonalFieldColors,
                     modifier = Modifier
-                        .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                        .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
                         .fillMaxWidth()
                 )
                 ExposedDropdownMenu(
@@ -587,7 +594,7 @@ fun EqScreen(
                     shape = MaterialTheme.shapes.medium,
                     colors = tonalFieldColors,
                     modifier = Modifier
-                        .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                        .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
                         .fillMaxWidth()
                 )
                 ExposedDropdownMenu(
@@ -717,10 +724,15 @@ fun EqScreen(
                         }
                     } else if (targetRig != RigFamily.UNKNOWN && targetRig != sourceRig) {
                         item {
+                            val rigPillInteraction = remember { MutableInteractionSource() }
                             Surface(
                                 onClick = { triggerSameRigPairSearch() },
+                                interactionSource = rigPillInteraction,
                                 shape = CircleShape,
-                                color = MaterialTheme.colorScheme.errorContainer
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                modifier = Modifier
+                                    .expressivePress(rigPillInteraction, pressedScale = 0.94f)
+                                    .animateContentSize(MaterialTheme.motionScheme.defaultSpatialSpec())
                             ) {
                                 Text(
                                     text = "Rig mismatch: ${sourceRig.shortBadge} vs ${targetRig.shortBadge} · Match rig",
@@ -825,7 +837,7 @@ fun EqScreen(
                         }
 
                         if (rigSearchLoading) {
-                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            ExpressiveLoadingBar(label = "Searching ${sourceRig.shortBadge}…")
                         } else if (rigOnlineMatches.isEmpty()) {
                             Text(
                                 text = "No online ${sourceRig.shortBadge} matches found for that query.",
@@ -923,25 +935,48 @@ fun EqScreen(
                                 Text("Max filters", style = MaterialTheme.typography.bodySmall)
                                 Text("${maxFilters.toInt()}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                             }
-                            Slider(value = maxFilters, onValueChange = { maxFilters = it }, valueRange = 3f..10f, steps = 6)
+                            ExpressiveDspSlider(
+                                value = maxFilters,
+                                onValueChange = { maxFilters = it },
+                                valueRange = 3f..10f,
+                                steps = 6,
+                                valueFormatter = { "${it.toInt()} bands" }
+                            )
 
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text("Max frequency", style = MaterialTheme.typography.bodySmall)
-                                Text("${maxFreqHz.toInt()} Hz", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                                OdometerText("${maxFreqHz.toInt()} Hz", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                             }
-                            Slider(value = maxFreqHz, onValueChange = { maxFreqHz = it }, valueRange = 4000f..20000f)
+                            ExpressiveDspSlider(
+                                value = maxFreqHz,
+                                onValueChange = { maxFreqHz = it },
+                                valueRange = 4000f..20000f,
+                                valueFormatter = { "${it.toInt()} Hz" }
+                            )
 
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text("Max gain", style = MaterialTheme.typography.bodySmall)
-                                Text("±${String.format(Locale.US, "%.1f", maxGainDb)} dB", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                                OdometerText("±${String.format(Locale.US, "%.1f", maxGainDb)} dB", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                             }
-                            Slider(value = maxGainDb, onValueChange = { maxGainDb = it }, valueRange = 3f..12f)
+                            ExpressiveDspSlider(
+                                value = maxGainDb,
+                                onValueChange = { maxGainDb = it },
+                                valueRange = 3f..12f,
+                                valueFormatter = { "±${String.format(Locale.US, "%.1f", it)} dB" }
+                            )
 
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text("Q tightness", style = MaterialTheme.typography.bodySmall)
-                                Text("${String.format(Locale.US, "%.2f", qScale)}×", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                                OdometerText("${String.format(Locale.US, "%.2f", qScale)}×", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                             }
-                            Slider(value = qScale, onValueChange = { qScale = it }, valueRange = 0.5f..2.0f)
+                            ExpressiveDspSlider(
+                                value = qScale,
+                                onValueChange = { qScale = it },
+                                valueRange = 0.5f..2.0f,
+                                detentValue = 1.0f,
+                                detentRadius = 0.06f,
+                                valueFormatter = { "${String.format(Locale.US, "%.2f", it)}×" }
+                            )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1048,7 +1083,7 @@ fun EqScreen(
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                ExpressiveToggleGroup(
+                ExpressiveConnectedButtonGroup(
                     options = listOf("A · Raw", "B · EQ"),
                     selectedIndex = if (abUseEq) 1 else 0,
                     onSelect = { idx -> abUseEq = (idx == 1) },
@@ -1091,10 +1126,11 @@ fun EqScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(Icons.Rounded.VolumeUp, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Slider(
+                            ExpressiveDspSlider(
                                 value = masterVolume,
                                 onValueChange = { masterVolume = it },
                                 valueRange = 0f..1f,
+                                valueFormatter = { "${(it * 100).toInt()}%" },
                                 modifier = Modifier.weight(1f)
                             )
                             Text(
@@ -1277,71 +1313,246 @@ fun EqScreen(
                                 )
                             }
                         }
-                        Slider(
+                        ExpressiveDspSlider(
                             value = toneSlider,
                             onValueChange = { toneSlider = it },
-                            valueRange = 0f..1f
+                            valueRange = 0f..1f,
+                            valueFormatter = { f ->
+                                val hz = 20.0 * exp(f.toDouble() * ln(20000.0 / 20.0))
+                                if (hz >= 1000.0) String.format(Locale.US, "%.2f kHz", hz / 1000.0)
+                                else "${hz.toInt()} Hz"
+                            }
                         )
                     }
                 }
             }
 
-            // Solved Filters & Exports
+            // Solved Filters & Exports (interactive expandable PEQ band rows)
             solvedResult?.let { result ->
-                Text(
-                    text = "Solved filters (${result.filters.size})",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(top = 4.dp)
-                )
+                var expandedBandIdx by remember(result.filters.size) { mutableStateOf<Int?>(null) }
 
-                Surface(
-                    shape = MaterialTheme.shapes.large,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier.fillMaxWidth()
+                fun updatePeqBand(bandIndex: Int, updated: PeqFilter) {
+                    val nextFilters = result.filters.map { if (it.index == bandIndex) updated else it }
+                    val peakBoost = EqGenerator.computePeakPositiveBoostDb(nextFilters)
+                    val nextPreamp = if (peakBoost > 0.0) -(peakBoost + 0.1) else 0.0
+                    val measNorm = CurveMath.normalizeAt(sourceCurve.activePoints, result.referenceHz)
+                    val targNorm = CurveMath.normalizeAt(targetCurve.activePoints, result.referenceHz)
+                    val postNorm = CurveMath.normalizeAt(EqGenerator.applyFilters(measNorm, nextFilters), result.referenceHz)
+                    val lo = result.overlapMinHz.coerceAtLeast(20.0)
+                    val hi = result.overlapMaxHz.coerceAtMost(20000.0).coerceAtLeast(lo + 1.0)
+                    val nSamples = 96
+                    var sumSq = 0.0
+                    for (s in 0 until nSamples) {
+                        val f = lo * exp(s.toDouble() / (nSamples - 1) * ln(hi / lo))
+                        val diff = CurveMath.interpolate(postNorm, f) - CurveMath.interpolate(targNorm, f)
+                        sumSq += diff * diff
+                    }
+                    val nextRms = sqrt(sumSq / nSamples)
+                    val nextResult = result.copy(
+                        preampDb = nextPreamp,
+                        filters = nextFilters,
+                        rmsErrorAfterDb = nextRms,
+                        fullBandRmsAfterDb = nextRms
+                    )
+                    solvedResult = nextResult
+                    audioEngine.setPeq(nextResult)
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "Solved filters (",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        OdometerText(
+                            text = "${result.filters.size}",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = ")",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    Text(
+                        text = "Tap band to tune",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                if (result.filters.isEmpty()) {
+                    Surface(
+                        shape = MaterialTheme.shapes.large,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        if (result.filters.isEmpty()) {
-                            Text(
-                                text = "Curves are already within ±0.45 dB across all bands.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        } else {
-                            result.filters.forEach { filter ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically
+                        Text(
+                            text = "Curves are already within ±0.45 dB across all bands.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
+                        )
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        result.filters.forEachIndexed { idx, filter ->
+                            val isExpanded = expandedBandIdx == filter.index
+                            val bandInteraction = remember(filter.index) { MutableInteractionSource() }
+                            val filterTypes = FilterType.entries
+
+                            Surface(
+                                onClick = {
+                                    expandedBandIdx = if (isExpanded) null else filter.index
+                                },
+                                interactionSource = bandInteraction,
+                                shape = groupedItemShape(idx, result.filters.size),
+                                color = if (isExpanded) {
+                                    MaterialTheme.colorScheme.surfaceContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerLow
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .expressivePress(bandInteraction, pressedScale = 0.97f)
+                                    .animateContentSize(MaterialTheme.motionScheme.defaultSpatialSpec())
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Text(
-                                        text = "${filter.type.code} ${filter.index}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.weight(0.85f)
-                                    )
-                                    Text(
-                                        text = "${filter.frequencyHz.toInt()} Hz",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.weight(1.2f)
-                                    )
-                                    Text(
-                                        text = String.format(Locale.US, "%+.2f dB", filter.gainDb),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        textAlign = TextAlign.End,
-                                        modifier = Modifier.weight(1.25f)
-                                    )
-                                    Text(
-                                        text = String.format(Locale.US, "Q %.2f", filter.q),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        textAlign = TextAlign.End,
-                                        modifier = Modifier.weight(0.95f)
-                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "${filter.type.code} ${filter.index}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.weight(0.85f)
+                                        )
+                                        Text(
+                                            text = "${filter.frequencyHz.toInt()} Hz",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.weight(1.1f)
+                                        )
+                                        OdometerText(
+                                            text = String.format(Locale.US, "%+.2f dB", filter.gainDb),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.weight(1.15f)
+                                        )
+                                        Text(
+                                            text = String.format(Locale.US, "Q %.2f", filter.q),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            textAlign = TextAlign.End,
+                                            modifier = Modifier.weight(0.85f)
+                                        )
+                                        Icon(
+                                            imageVector = if (isExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                            contentDescription = if (isExpanded) "Collapse band" else "Expand band",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier
+                                                .padding(start = 6.dp)
+                                                .size(18.dp)
+                                        )
+                                    }
+
+                                    AnimatedVisibility(visible = isExpanded) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(top = 4.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            // Connected M3 Expressive button group for Filter Type (PK / LSC / HSC)
+                                            ExpressiveConnectedButtonGroup(
+                                                options = filterTypes.map { it.code },
+                                                selectedIndex = filterTypes.indexOf(filter.type).coerceAtLeast(0),
+                                                onSelect = { typeIdx ->
+                                                    updatePeqBand(filter.index, filter.copy(type = filterTypes[typeIdx]))
+                                                },
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+
+                                            // Frequency slider (log scale 20 Hz - 20 kHz)
+                                            val logFreqNorm = ((ln(filter.frequencyHz.coerceIn(20.0, 20000.0)) - ln(20.0)) / (ln(20000.0) - ln(20.0))).toFloat()
+                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                                Text("Frequency", style = MaterialTheme.typography.bodySmall)
+                                                OdometerText(
+                                                    text = if (filter.frequencyHz >= 1000.0) {
+                                                        String.format(Locale.US, "%.2f kHz", filter.frequencyHz / 1000.0)
+                                                    } else {
+                                                        "${filter.frequencyHz.toInt()} Hz"
+                                                    },
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                            ExpressiveDspSlider(
+                                                value = logFreqNorm,
+                                                onValueChange = { norm ->
+                                                    val hz = 20.0 * exp(norm.toDouble() * ln(20000.0 / 20.0))
+                                                    updatePeqBand(filter.index, filter.copy(frequencyHz = hz))
+                                                },
+                                                valueRange = 0f..1f,
+                                                valueFormatter = { norm ->
+                                                    val hz = 20.0 * exp(norm.toDouble() * ln(20000.0 / 20.0))
+                                                    if (hz >= 1000.0) String.format(Locale.US, "%.2f kHz", hz / 1000.0)
+                                                    else "${hz.toInt()} Hz"
+                                                }
+                                            )
+
+                                            // Gain slider with 0 dB magnetic haptic detent
+                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                                Text("Gain", style = MaterialTheme.typography.bodySmall)
+                                                OdometerText(
+                                                    text = String.format(Locale.US, "%+.2f dB", filter.gainDb),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                            ExpressiveDspSlider(
+                                                value = filter.gainDb.toFloat().coerceIn(-12f, 12f),
+                                                onValueChange = { g ->
+                                                    updatePeqBand(filter.index, filter.copy(gainDb = g.toDouble()))
+                                                },
+                                                valueRange = -12f..12f,
+                                                detentValue = 0f,
+                                                valueFormatter = { g -> String.format(Locale.US, "%+.1f dB", g) }
+                                            )
+
+                                            // Q factor slider
+                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                                Text("Q factor", style = MaterialTheme.typography.bodySmall)
+                                                OdometerText(
+                                                    text = String.format(Locale.US, "Q %.2f", filter.q),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                            ExpressiveDspSlider(
+                                                value = filter.q.toFloat().coerceIn(0.4f, 8.0f),
+                                                onValueChange = { q ->
+                                                    updatePeqBand(filter.index, filter.copy(q = q.toDouble()))
+                                                },
+                                                valueRange = 0.4f..8.0f,
+                                                valueFormatter = { q -> String.format(Locale.US, "Q %.2f", q) }
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1354,10 +1565,22 @@ fun EqScreen(
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.padding(top = 4.dp)
                 )
+                val pushCardInteraction = remember { MutableInteractionSource() }
                 Surface(
+                    onClick = {
+                        val apo = EqExportEngine.toSpaceTravelLinkApo(result, sourceCurve, targetCurve)
+                        val launched = SpaceTravelLinkBridge.launchPushEq(context, apo, autoApply = true)
+                        if (!launched) {
+                            SpaceTravelLinkBridge.launchShareFallback(context, apo)
+                        }
+                    },
+                    interactionSource = pushCardInteraction,
                     shape = MaterialTheme.shapes.large,
                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .expressivePress(pushCardInteraction, pressedScale = 0.97f)
+                        .animateContentSize(MaterialTheme.motionScheme.defaultSpatialSpec())
                 ) {
                     Row(
                         modifier = Modifier
@@ -1600,12 +1823,7 @@ fun EqScreen(
                 )
 
                 if (pairSearchLoading) {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    Text(
-                        text = "Searching ${enabledSourceIds.size} databases for same-rig pairs…",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    ExpressiveLoadingBar(label = "Searching ${enabledSourceIds.size} databases for same-rig pairs…")
                 } else {
                     val res = pairSearchResult
                     val pairs = res?.pairs.orEmpty()

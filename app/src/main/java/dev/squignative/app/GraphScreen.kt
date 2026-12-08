@@ -1,6 +1,15 @@
 package dev.squignative.app
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -83,15 +92,48 @@ import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.roundToInt
 
-private data class SmoothingPreset(val label: String, val amount: Float)
+private data class SmoothingPreset(val label: String, val shortLabel: String, val amount: Float)
 
 private val SmoothingPresets = listOf(
-    SmoothingPreset("Off", 0f),
-    SmoothingPreset("1/24 oct", 0.004f),
-    SmoothingPreset("1/12 oct", 0.094f),
-    SmoothingPreset("1/6 oct", 0.275f),
-    SmoothingPreset("1/3 oct", 0.638f)
+    SmoothingPreset("Off", "Off", 0f),
+    SmoothingPreset("1/24 oct", "1/24", 0.004f),
+    SmoothingPreset("1/12 oct", "1/12", 0.094f),
+    SmoothingPreset("1/6 oct", "1/6", 0.275f),
+    SmoothingPreset("1/3 oct", "1/3", 0.638f)
 )
+
+private val OCTAVE_LANDMARKS = doubleArrayOf(
+    31.5, 63.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0
+)
+
+private const val MORPH_GRID_SIZE = 128
+
+private val MORPH_LOG_FREQS: DoubleArray = DoubleArray(MORPH_GRID_SIZE) { i ->
+    20.0 * exp(i.toDouble() / (MORPH_GRID_SIZE - 1) * ln(20000.0 / 20.0))
+}
+
+private fun resampleOnMorphGrid(points: List<ResponsePoint>): FloatArray {
+    if (points.isEmpty()) return FloatArray(MORPH_GRID_SIZE) { 0f }
+    return FloatArray(MORPH_GRID_SIZE) { i ->
+        CurveMath.interpolate(points, MORPH_LOG_FREQS[i]).toFloat()
+    }
+}
+
+private class MorphCurveState(
+    var fromDb: FloatArray,
+    var toDb: FloatArray,
+    var color: Color,
+    var isTarget: Boolean,
+    val morphProgress: Animatable<Float, *> = Animatable(1f),
+    val alpha: Animatable<Float, *> = Animatable(0f)
+) {
+    fun currentDbArray(): FloatArray {
+        val t = morphProgress.value.coerceIn(0f, 1f)
+        return FloatArray(MORPH_GRID_SIZE) { i ->
+            fromDb[i] + (toDb[i] - fromDb[i]) * t
+        }
+    }
+}
 
 private fun nearestSmoothingPreset(amount: Float): SmoothingPreset =
     SmoothingPresets.minByOrNull { abs(it.amount - amount) } ?: SmoothingPresets[2]
@@ -145,70 +187,46 @@ fun GraphScreen(
             headerLabel = if (normalized) "500 Hz normalized · Drag to inspect" else "Raw SPL · Drag to inspect"
         )
 
-        // Compact M3 Expressive control pills
-        Row(
+        // Connected M3 Expressive button groups for Normalization & Smoothing
+        Column(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            FilterChip(
-                selected = normalized,
-                onClick = { onNormalizedChange(!normalized) },
-                shape = CircleShape,
-                leadingIcon = if (normalized) {
-                    { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                } else null,
-                label = { Text("500 Hz norm") },
-                border = null,
-                colors = FilterChipDefaults.filterChipColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Norm",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.width(46.dp)
                 )
-            )
-
-            Box {
-                Surface(
-                    onClick = { smoothingMenuOpen = true },
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = "Smooth: ${activeSmoothing.label}",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Icon(
-                            imageVector = Icons.Rounded.ArrowDropDown,
-                            contentDescription = "Choose smoothing",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-                DropdownMenu(
-                    expanded = smoothingMenuOpen,
-                    onDismissRequest = { smoothingMenuOpen = false }
-                ) {
-                    SmoothingPresets.forEach { preset ->
-                        DropdownMenuItem(
-                            text = { Text(preset.label) },
-                            trailingIcon = if (preset == activeSmoothing) {
-                                { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp)) }
-                            } else null,
-                            onClick = {
-                                smoothingMenuOpen = false
-                                onSmoothingChange(preset.amount)
-                            }
-                        )
-                    }
-                }
+                ExpressiveConnectedButtonGroup(
+                    options = listOf("500 Hz", "Raw SPL"),
+                    selectedIndex = if (normalized) 0 else 1,
+                    onSelect = { idx -> onNormalizedChange(idx == 0) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Smooth",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.width(46.dp)
+                )
+                ExpressiveConnectedButtonGroup(
+                    options = SmoothingPresets.map { it.shortLabel },
+                    selectedIndex = SmoothingPresets.indexOf(activeSmoothing).coerceAtLeast(0),
+                    onSelect = { idx -> onSmoothingChange(SmoothingPresets[idx].amount) },
+                    modifier = Modifier.weight(1f)
+                )
             }
         }
 
@@ -299,7 +317,7 @@ fun GraphScreen(
         }
 
         if (searchOnline && onlineLoading) {
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            ExpressiveLoadingBar(label = "Searching online…")
         }
 
         if (searchOnline && onlineResults.isNotEmpty()) {
@@ -376,11 +394,23 @@ fun GraphScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             val selectedCount = curves.count { it.visible }
-            Text(
-                text = "Curves ($selectedCount/${curves.size})",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "Curves (",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                OdometerText(
+                    text = "$selectedCount/${curves.size}",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = ")",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
             if (displayedCurves.isNotEmpty()) {
                 val allSelected = displayedCurves.all { it.visible }
                 TextButton(
@@ -443,6 +473,7 @@ fun GraphScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun CurveListRow(
     curve: ResponseCurve,
@@ -452,11 +483,17 @@ private fun CurveListRow(
     onDelete: () -> Unit
 ) {
     var menuOpen by remember { mutableStateOf(false) }
+    val rowInteraction = remember { MutableInteractionSource() }
 
     Surface(
+        onClick = { onCurveChange(curve.copy(visible = !curve.visible)) },
+        interactionSource = rowInteraction,
         shape = shape,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .expressivePress(rowInteraction, pressedScale = 0.97f)
+            .animateContentSize(MaterialTheme.motionScheme.defaultSpatialSpec())
     ) {
         Row(
             modifier = Modifier
@@ -588,6 +625,7 @@ private fun CurveListRow(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun ResponseChart(
     curves: List<ResponseCurve>,
@@ -604,7 +642,9 @@ fun ResponseChart(
 ) {
     val colors = MaterialTheme.colorScheme
     val curvePalette = LocalCurvePalette.current
+    val haptics = LocalHapticFeedback.current
     var inspectFreqHz by remember { mutableStateOf<Double?>(null) }
+    var lastOctaveBucket by remember { mutableIntStateOf(-1) }
 
     val processedCurves = remember(curves, smoothing, normalized, curvePalette, colorMap) {
         var mIdx = 0
@@ -627,8 +667,97 @@ fun ResponseChart(
         }
     }
 
+    // Fluid curve fade & morph state per curve ID
+    val morphCurves = remember { mutableStateMapOf<String, MorphCurveState>() }
+    val morphSpatialSpec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
+    val morphEffectsSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
+
+    LaunchedEffect(processedCurves) {
+        val activeIds = processedCurves.map { it.first.id }.toSet()
+        // Update or add active curves
+        processedCurves.forEach { (curve, pts, color) ->
+            val sampled = resampleOnMorphGrid(pts)
+            val existing = morphCurves[curve.id]
+            if (existing == null) {
+                val created = MorphCurveState(
+                    fromDb = sampled,
+                    toDb = sampled,
+                    color = color,
+                    isTarget = curve.kind == CurveKind.TARGET
+                )
+                morphCurves[curve.id] = created
+                launch { created.alpha.animateTo(1f, morphEffectsSpec) }
+            } else {
+                existing.color = color
+                existing.isTarget = curve.kind == CurveKind.TARGET
+                val current = existing.currentDbArray()
+                existing.fromDb = current
+                existing.toDb = sampled
+                launch {
+                    existing.morphProgress.snapTo(0f)
+                    existing.morphProgress.animateTo(1f, morphSpatialSpec)
+                }
+                launch {
+                    if (existing.alpha.targetValue < 1f) {
+                        existing.alpha.animateTo(1f, morphEffectsSpec)
+                    }
+                }
+            }
+        }
+        // Fade out removed curves gracefully
+        val removedIds = morphCurves.keys.filter { it !in activeIds }
+        removedIds.forEach { id ->
+            val state = morphCurves[id] ?: return@forEach
+            launch {
+                state.alpha.animateTo(0f, morphEffectsSpec)
+                if (id !in processedCurves.map { it.first.id }) {
+                    morphCurves.remove(id)
+                }
+            }
+        }
+    }
+
+    // Fluid fade & morph for optional predicted Post-EQ curve
+    var postEqMorph by remember { mutableStateOf<MorphCurveState?>(null) }
+    LaunchedEffect(processedPostEq) {
+        val pts = processedPostEq
+        if (pts == null || pts.size < 2) {
+            postEqMorph?.let { st ->
+                launch {
+                    st.alpha.animateTo(0f, morphEffectsSpec)
+                    if (processedPostEq == null) postEqMorph = null
+                }
+            }
+        } else {
+            val sampled = resampleOnMorphGrid(pts)
+            val existing = postEqMorph
+            if (existing == null) {
+                val created = MorphCurveState(
+                    fromDb = sampled,
+                    toDb = sampled,
+                    color = curvePalette.postEq,
+                    isTarget = false
+                )
+                postEqMorph = created
+                launch { created.alpha.animateTo(1f, morphEffectsSpec) }
+            } else {
+                existing.fromDb = existing.currentDbArray()
+                existing.toDb = sampled
+                launch {
+                    existing.morphProgress.snapTo(0f)
+                    existing.morphProgress.animateTo(1f, morphSpatialSpec)
+                }
+                launch {
+                    if (existing.alpha.targetValue < 1f) {
+                        existing.alpha.animateTo(1f, morphEffectsSpec)
+                    }
+                }
+            }
+        }
+    }
+
     // Auto-center Y-axis when normalization is disabled so raw SPL curves (~70-100 dB) never clip
-    val centerDb = remember(processedCurves, normalized) {
+    val targetCenterDb = remember(processedCurves, normalized) {
         if (normalized || processedCurves.isEmpty()) {
             0.0
         } else {
@@ -636,6 +765,12 @@ fun ResponseChart(
             (midSamples.average() / 5.0).roundToInt() * 5.0
         }
     }
+    val animatedCenterDb by animateFloatAsState(
+        targetValue = targetCenterDb.toFloat(),
+        animationSpec = morphSpatialSpec,
+        label = "chart_center_db"
+    )
+    val centerDb = animatedCenterDb.toDouble()
     val minDb = centerDb - 15.0
     val maxDb = centerDb + 15.0
 
@@ -681,16 +816,29 @@ fun ResponseChart(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = activeReadout ?: "Tap or drag graph to inspect",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (inspectFreqHz != null) colors.primary else colors.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(end = 8.dp)
-                    )
+                    val readoutText = activeReadout ?: "Tap or drag graph to inspect"
+                    val hasNumericMetric = inspectFreqHz != null || readoutText.any { it.isDigit() }
+                    if (hasNumericMetric) {
+                        OdometerText(
+                            text = readoutText,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (inspectFreqHz != null) colors.primary else colors.onSurface,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 8.dp)
+                        )
+                    } else {
+                        Text(
+                            text = readoutText,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 8.dp)
+                        )
+                    }
                     if (inspectFreqHz != null) {
                         Surface(
                             onClick = { inspectFreqHz = null },
@@ -720,7 +868,7 @@ fun ResponseChart(
                         val fg = if (badgeIsTertiary) colors.onTertiaryContainer else colors.onPrimaryContainer
                         if (onBadgeClick != null) {
                             Surface(onClick = onBadgeClick, shape = CircleShape, color = bg) {
-                                Text(
+                                OdometerText(
                                     text = badgeLabel,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = fg,
@@ -729,7 +877,7 @@ fun ResponseChart(
                             }
                         } else {
                             Surface(shape = CircleShape, color = bg) {
-                                Text(
+                                OdometerText(
                                     text = badgeLabel,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = fg,
@@ -783,23 +931,64 @@ fun ResponseChart(
                     .let { base ->
                         if (!interactive) base else base
                             .pointerInput(Unit) {
-                                fun updateInspect(offsetX: Float) {
+                                fun octaveBucketFor(freq: Double): Int {
+                                    var bucket = 0
+                                    for (i in OCTAVE_LANDMARKS.indices) {
+                                        if (freq >= OCTAVE_LANDMARKS[i]) bucket = i + 1
+                                    }
+                                    return bucket
+                                }
+                                fun updateInspect(offsetX: Float, fireHaptic: Boolean) {
                                     val w = size.width.toFloat().coerceAtLeast(1f)
                                     val frac = (offsetX / w).coerceIn(0f, 1f)
-                                    inspectFreqHz = 20.0 * exp(frac * ln(20000.0 / 20.0))
+                                    val freq = 20.0 * exp(frac * ln(20000.0 / 20.0))
+                                    val bucket = octaveBucketFor(freq)
+                                    if (fireHaptic && lastOctaveBucket != -1 && bucket != lastOctaveBucket) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                    lastOctaveBucket = bucket
+                                    inspectFreqHz = freq
                                 }
                                 detectTapGestures(
-                                    onTap = { updateInspect(it.x) },
-                                    onDoubleTap = { inspectFreqHz = null }
+                                    onTap = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        updateInspect(it.x, fireHaptic = false)
+                                    },
+                                    onDoubleTap = {
+                                        inspectFreqHz = null
+                                        lastOctaveBucket = -1
+                                    }
                                 )
                             }
                             .pointerInput(Unit) {
+                                fun octaveBucketFor(freq: Double): Int {
+                                    var bucket = 0
+                                    for (i in OCTAVE_LANDMARKS.indices) {
+                                        if (freq >= OCTAVE_LANDMARKS[i]) bucket = i + 1
+                                    }
+                                    return bucket
+                                }
                                 detectDragGestures(
+                                    onDragStart = { offset ->
+                                        val w = size.width.toFloat().coerceAtLeast(1f)
+                                        val frac = (offset.x / w).coerceIn(0f, 1f)
+                                        val freq = 20.0 * exp(frac * ln(20000.0 / 20.0))
+                                        lastOctaveBucket = octaveBucketFor(freq)
+                                        inspectFreqHz = freq
+                                    },
+                                    onDragEnd = { lastOctaveBucket = -1 },
+                                    onDragCancel = { lastOctaveBucket = -1 },
                                     onDrag = { change, _ ->
                                         change.consume()
                                         val w = size.width.toFloat().coerceAtLeast(1f)
                                         val frac = (change.position.x / w).coerceIn(0f, 1f)
-                                        inspectFreqHz = 20.0 * exp(frac * ln(20000.0 / 20.0))
+                                        val freq = 20.0 * exp(frac * ln(20000.0 / 20.0))
+                                        val bucket = octaveBucketFor(freq)
+                                        if (lastOctaveBucket != -1 && bucket != lastOctaveBucket) {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                        lastOctaveBucket = bucket
+                                        inspectFreqHz = freq
                                     }
                                 )
                             }
@@ -851,41 +1040,47 @@ fun ResponseChart(
                         )
                     }
 
-                    // Draw measurements & targets (targets dashed for colorblind clarity)
+                    // Draw fluidly morphing & fading measurements & targets (targets dashed for colorblind clarity)
                     val targetDash = PathEffect.dashPathEffect(floatArrayOf(14f, 9f), 0f)
-                    processedCurves.forEach { (curve, points, color) ->
-                        if (points.size >= 2) {
+                    morphCurves.values.forEach { state ->
+                        val alpha = state.alpha.value.coerceIn(0f, 1f)
+                        if (alpha > 0.01f) {
+                            val t = state.morphProgress.value.coerceIn(0f, 1f)
                             val path = Path()
-                            points.forEachIndexed { idx, pt ->
-                                val px = xOf(pt.frequencyHz)
-                                val py = yOf(pt.db)
-                                if (idx == 0) path.moveTo(px, py) else path.lineTo(px, py)
+                            for (i in 0 until MORPH_GRID_SIZE) {
+                                val db = state.fromDb[i] + (state.toDb[i] - state.fromDb[i]) * t
+                                val px = xOf(MORPH_LOG_FREQS[i])
+                                val py = yOf(db.toDouble())
+                                if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
                             }
                             drawPath(
                                 path = path,
-                                color = color,
+                                color = state.color.copy(alpha = alpha),
                                 style = Stroke(
-                                    width = if (curve.kind == CurveKind.TARGET) 2.1.dp.toPx() else 2.5.dp.toPx(),
+                                    width = if (state.isTarget) 2.1.dp.toPx() else 2.5.dp.toPx(),
                                     cap = StrokeCap.Round,
                                     join = StrokeJoin.Round,
-                                    pathEffect = if (curve.kind == CurveKind.TARGET) targetDash else null
+                                    pathEffect = if (state.isTarget) targetDash else null
                                 )
                             )
                         }
                     }
 
-                    // Optional Predicted Post-EQ curve overlay
-                    processedPostEq?.let { pts ->
-                        if (pts.size >= 2) {
+                    // Optional fluidly morphing Predicted Post-EQ curve overlay
+                    postEqMorph?.let { state ->
+                        val alpha = state.alpha.value.coerceIn(0f, 1f)
+                        if (alpha > 0.01f) {
+                            val t = state.morphProgress.value.coerceIn(0f, 1f)
                             val path = Path()
-                            pts.forEachIndexed { idx, pt ->
-                                val px = xOf(pt.frequencyHz)
-                                val py = yOf(pt.db)
-                                if (idx == 0) path.moveTo(px, py) else path.lineTo(px, py)
+                            for (i in 0 until MORPH_GRID_SIZE) {
+                                val db = state.fromDb[i] + (state.toDb[i] - state.fromDb[i]) * t
+                                val px = xOf(MORPH_LOG_FREQS[i])
+                                val py = yOf(db.toDouble())
+                                if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
                             }
                             drawPath(
                                 path = path,
-                                color = curvePalette.postEq,
+                                color = curvePalette.postEq.copy(alpha = alpha),
                                 style = Stroke(
                                     width = 2.4.dp.toPx(),
                                     cap = StrokeCap.Round,

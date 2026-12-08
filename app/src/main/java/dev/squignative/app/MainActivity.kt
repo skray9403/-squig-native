@@ -2,8 +2,14 @@ package dev.squignative.app
 
 import android.content.Intent
 import android.os.Bundle
+import androidx.activity.BackEventCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.background
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -12,9 +18,15 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
@@ -110,7 +122,7 @@ private enum class OverlayRoute {
     SETTINGS
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
     val context = LocalContext.current
@@ -284,60 +296,311 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
         }
     }
 
-    PredictiveBackHandler(enabled = overlayRoute != OverlayRoute.NONE || tabIndex != 0) { progressFlow ->
+    val overlayBackProgress = remember { Animatable(0f) }
+    var overlayBackSwipeEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
+    var overlayBackTouchY by remember { mutableFloatStateOf(0f) }
+    var overlayBackStartY by remember { mutableFloatStateOf(-1f) }
+
+    // Tab-level predictive back (returns to Graph tab when no overlay is open)
+    PredictiveBackHandler(enabled = overlayRoute == OverlayRoute.NONE && tabIndex != 0) { progressFlow ->
         try {
             progressFlow.collect { backEvent ->
                 predictiveBackProgress = backEvent.progress
             }
             predictiveBackProgress = 0f
-            if (overlayRoute != OverlayRoute.NONE) {
-                overlayRoute = OverlayRoute.NONE
-            } else {
-                tabIndex = 0
-            }
+            tabIndex = 0
         } catch (_: CancellationException) {
             predictiveBackProgress = 0f
         }
     }
 
     val currentTab = PrimaryTab.entries[tabIndex]
+    val showDockFab = currentTab != PrimaryTab.EQ
     val (fabLabel, fabIcon, fabAction) = when (currentTab) {
         PrimaryTab.GRAPH -> Triple("Add curve", Icons.Rounded.Add) { overlayRoute = OverlayRoute.ADD_CURVE }
         PrimaryTab.DSP -> Triple("Toggle System EQ", Icons.Rounded.GraphicEq) { toggleDspTrigger += 1 }
-        PrimaryTab.EQ -> Triple("Copy PEQ", Icons.Rounded.ContentCopy) { copyEqTrigger += 1 }
+        PrimaryTab.EQ -> Triple("", Icons.Rounded.Add) {}
     }
 
     ExpressiveNativeTheme(darkTheme = darkTheme) {
-        val backScale = 1f - (predictiveBackProgress * 0.10f)
-        val backCorner = (predictiveBackProgress * 28f).dp
         val navBarBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         val unifiedBottomClearance = AppSpacing.dockClearance + navBarBottomInset
 
-        AnimatedContent(
-            targetState = overlayRoute,
-            transitionSpec = {
-                if (targetState != OverlayRoute.NONE) {
-                    (slideInVertically(tween(220)) { it / 10 } + fadeIn(tween(180))) togetherWith
-                        fadeOut(tween(140))
-                } else {
-                    fadeIn(tween(180)) togetherWith
-                        (slideOutVertically(tween(200)) { it / 10 } + fadeOut(tween(140)))
+        val overlaySlideSpec = MaterialTheme.motionScheme.defaultSpatialSpec<IntOffset>()
+        val overlayScaleSpec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
+        val overlayFadeSpec = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
+        val overlayCancelSpec = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
+
+        // Dedicated PredictiveBackHandler for Add curve / Target Designer / Settings overlays
+        PredictiveBackHandler(enabled = overlayRoute != OverlayRoute.NONE) { progressFlow ->
+            overlayBackStartY = -1f
+            try {
+                progressFlow.collect { backEvent ->
+                    if (overlayBackStartY < 0f) overlayBackStartY = backEvent.touchY
+                    overlayBackSwipeEdge = backEvent.swipeEdge
+                    overlayBackTouchY = backEvent.touchY - overlayBackStartY
+                    overlayBackProgress.snapTo(backEvent.progress)
                 }
-            },
-            label = "root_overlay_transition"
-        ) { route ->
+                overlayRoute = OverlayRoute.NONE
+                overlayBackProgress.snapTo(0f)
+                overlayBackTouchY = 0f
+                overlayBackStartY = -1f
+            } catch (_: CancellationException) {
+                overlayBackProgress.animateTo(0f, overlayCancelSpec)
+                overlayBackTouchY = 0f
+                overlayBackStartY = -1f
+            }
+        }
+
+        val pBack = overlayBackProgress.value
+        val overlayOpen = overlayRoute != OverlayRoute.NONE
+        val baseScale = when {
+            overlayOpen -> 0.95f + (pBack * 0.05f)
+            predictiveBackProgress > 0f -> 1f - (predictiveBackProgress * 0.04f)
+            else -> 1f
+        }
+
+        Box(modifier = Modifier.fillMaxSize()) {
+            // Base layer: main Graph / DSP / EQ Scaffold (peeks behind overlays during predictive back)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        if (route != OverlayRoute.NONE && predictiveBackProgress > 0f) {
-                            scaleX = backScale
-                            scaleY = backScale
-                        }
+                        scaleX = baseScale
+                        scaleY = baseScale
                     }
-                    .clip(RoundedCornerShape(if (route != OverlayRoute.NONE) backCorner else 0.dp))
             ) {
-                when (route) {
+                        Scaffold(
+                            modifier = Modifier.fillMaxSize(),
+                            containerColor = MaterialTheme.colorScheme.background,
+                            topBar = {
+                                TopAppBar(
+                                    title = {
+                                        Text(
+                                            text = currentTab.topBarTitle,
+                                            style = MaterialTheme.typography.headlineMedium
+                                        )
+                                    },
+                                    actions = {
+                                        if (currentTab == PrimaryTab.GRAPH) {
+                                            Surface(
+                                                onClick = { overlayRoute = OverlayRoute.TARGET_DESIGNER },
+                                                shape = CircleShape,
+                                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                                modifier = Modifier.padding(end = 6.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Target",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+                                                )
+                                            }
+                                        }
+                                        FilledTonalIconButton(
+                                            onClick = { overlayRoute = OverlayRoute.SETTINGS },
+                                            modifier = Modifier.padding(end = 10.dp),
+                                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                                contentColor = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        ) {
+                                            Icon(Icons.Filled.Settings, contentDescription = "Settings")
+                                        }
+                                    },
+                                    colors = TopAppBarDefaults.topAppBarColors(
+                                        containerColor = MaterialTheme.colorScheme.background
+                                    )
+                                )
+                            }
+                        ) { padding ->
+                            // Full-bleed Box lets content scroll smoothly under the feathered dock with ZERO cutout
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(top = padding.calculateTopPadding())
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            if (tabIndex != 0 && predictiveBackProgress > 0f) {
+                                                val tabBackScale = 1f - (predictiveBackProgress * 0.08f)
+                                                scaleX = tabBackScale
+                                                scaleY = tabBackScale
+                                            }
+                                        }
+                                ) {
+                                    val tabSlideSpec = MaterialTheme.motionScheme.defaultSpatialSpec<IntOffset>()
+                                    val tabScaleSpec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
+                                    val tabFadeSpec = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
+                                    AnimatedContent(
+                                        targetState = currentTab,
+                                        transitionSpec = {
+                                            val forward = targetState.ordinal >= initialState.ordinal
+                                            val enterSlide = slideInHorizontally(tabSlideSpec) { w -> if (forward) w / 10 else -w / 10 }
+                                            val exitSlide = slideOutHorizontally(tabSlideSpec) { w -> if (forward) -w / 14 else w / 14 }
+                                            (enterSlide + fadeIn(tabFadeSpec) + scaleIn(tabScaleSpec, initialScale = 0.97f)) togetherWith
+                                                (exitSlide + fadeOut(tabFadeSpec) + scaleOut(tabScaleSpec, targetScale = 0.98f))
+                                        },
+                                        label = "expressive_tab_transition"
+                                    ) { tab ->
+                                        when (tab) {
+                                            PrimaryTab.GRAPH -> GraphScreen(
+                                                curves = curves.toList(),
+                                                enabledSourceIds = settings.enabledSourceIds,
+                                                smoothing = settings.smoothing,
+                                                onSmoothingChange = { updateSettings(settings.copy(smoothing = it)) },
+                                                normalized = settings.normalized,
+                                                onNormalizedChange = { updateSettings(settings.copy(normalized = it)) },
+                                                onCurveChange = ::updateCurve,
+                                                onDelete = ::deleteCurveWithUndo,
+                                                onQuickAddCurve = { addCurve(it, autoLimitVisibleToLastTwo = true) },
+                                                onAddCurve = { overlayRoute = OverlayRoute.ADD_CURVE },
+                                                bottomPadding = unifiedBottomClearance,
+                                                onFabCollapseChange = { isFabCollapsed = it }
+                                            )
+                                            PrimaryTab.DSP -> DspScreen(
+                                                externalToggleTrigger = toggleDspTrigger,
+                                                bottomPadding = unifiedBottomClearance,
+                                                onShowMessage = ::showMessage,
+                                                onFabCollapseChange = { isFabCollapsed = it }
+                                            )
+                                            PrimaryTab.EQ -> EqScreen(
+                                                curves = curves.toList(),
+                                                selectedMeasurementId = selectedEqMeasurementId,
+                                                onSelectMeasurementId = { selectedEqMeasurementId = it },
+                                                selectedTargetId = selectedEqTargetId,
+                                                onSelectTargetId = { selectedEqTargetId = it },
+                                                externalCopyTrigger = copyEqTrigger,
+                                                bottomPadding = unifiedBottomClearance,
+                                                enabledSourceIds = settings.enabledSourceIds,
+                                                onAddCurve = { addCurve(it, autoLimitVisibleToLastTwo = false) },
+                                                onOpenDsp = { tabIndex = 1 },
+                                                onShowMessage = ::showMessage,
+                                                onFabCollapseChange = { isFabCollapsed = it }
+                                            )
+                                        }
+                                    }
+                                }
+
+                                EdgeFeather(top = true, modifier = Modifier.align(Alignment.TopCenter))
+
+                                // Sleek M3 Expressive floating pill toast above the dock
+                                SnackbarHost(
+                                    hostState = snackbarHostState,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .padding(bottom = unifiedBottomClearance - 10.dp)
+                                ) { data ->
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                        contentColor = MaterialTheme.colorScheme.onSurface,
+                                        tonalElevation = 6.dp,
+                                        shadowElevation = 6.dp,
+                                        modifier = Modifier.padding(horizontal = AppSpacing.xl)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(
+                                                start = 18.dp,
+                                                end = if (data.visuals.actionLabel != null) 8.dp else 18.dp,
+                                                top = 10.dp,
+                                                bottom = 10.dp
+                                            ),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Text(
+                                                text = data.visuals.message,
+                                                style = MaterialTheme.typography.labelLarge
+                                            )
+                                            data.visuals.actionLabel?.let { action ->
+                                                TextButton(
+                                                    onClick = { data.performAction() },
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                                                ) {
+                                                    Text(action, color = MaterialTheme.colorScheme.primary)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Feathered floating dock mounted at BottomCenter (zero hard cutout!)
+                                FloatingMorphingNavigationDock(
+                                    destinations = listOf(
+                                        MorphNavDestination("graph", "Graph", Icons.Filled.ShowChart),
+                                        MorphNavDestination("dsp", "DSP", Icons.Filled.Tune),
+                                        MorphNavDestination("eq", "EQ", Icons.Filled.Equalizer)
+                                    ),
+                                    selectedIndex = tabIndex,
+                                    onSelectIndex = {
+                                        tabIndex = it
+                                        isFabCollapsed = false
+                                    },
+                                    isFabCollapsed = isFabCollapsed,
+                                    showFab = showDockFab,
+                                    fabLabel = fabLabel,
+                                    fabIcon = fabIcon,
+                                    onFabClick = fabAction,
+                                    modifier = Modifier.align(Alignment.BottomCenter)
+                                )
+                            }
+                        }
+            }
+
+            // Translucent scrim behind active overlay that clears as the user swipes back
+            AnimatedVisibility(
+                visible = overlayOpen,
+                enter = fadeIn(overlayFadeSpec),
+                exit = fadeOut(overlayFadeSpec)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = (0.34f * (1f - pBack)).coerceIn(0f, 0.34f)))
+                )
+            }
+
+            // Overlay layer: Add curve / Target Designer / Settings with live predictive back physics
+            AnimatedVisibility(
+                visible = overlayOpen,
+                enter = slideInVertically(overlaySlideSpec) { it / 10 } +
+                    fadeIn(overlayFadeSpec) +
+                    scaleIn(overlayScaleSpec, initialScale = 0.96f),
+                exit = slideOutVertically(overlaySlideSpec) { it / 10 } +
+                    fadeOut(overlayFadeSpec) +
+                    scaleOut(overlayScaleSpec, targetScale = 0.95f)
+            ) {
+                var lastActiveOverlay by remember { mutableStateOf(OverlayRoute.ADD_CURVE) }
+                if (overlayRoute != OverlayRoute.NONE) {
+                    lastActiveOverlay = overlayRoute
+                }
+                val overlayScale = 1f - (pBack * 0.12f)
+                val overlayCorner = (pBack * 28f).dp
+                val edgeSign = if (overlayBackSwipeEdge == BackEventCompat.EDGE_LEFT) 1f else -1f
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            if (pBack > 0f) {
+                                scaleX = overlayScale
+                                scaleY = overlayScale
+                                translationX = edgeSign * pBack * 42.dp.toPx()
+                                translationY = (overlayBackTouchY * 0.12f).coerceIn(-36.dp.toPx(), 36.dp.toPx())
+                            }
+                        }
+                        .shadow(
+                            elevation = if (pBack > 0.01f) 14.dp else 0.dp,
+                            shape = RoundedCornerShape(overlayCorner),
+                            clip = true
+                        )
+                        .clip(RoundedCornerShape(overlayCorner))
+                ) {
+                    when (lastActiveOverlay) {
+
                     OverlayRoute.ADD_CURVE -> {
                         SquigCatalogScreen(
                             enabledSourceIds = settings.enabledSourceIds,
@@ -462,176 +725,8 @@ private fun SquigNativeApp(pendingShare: String?, onShareConsumed: () -> Unit) {
                             onBack = { overlayRoute = OverlayRoute.NONE }
                         )
                     }
-                    OverlayRoute.NONE -> {
-                        Scaffold(
-                            modifier = Modifier.fillMaxSize(),
-                            containerColor = MaterialTheme.colorScheme.background,
-                            topBar = {
-                                TopAppBar(
-                                    title = {
-                                        Text(
-                                            text = currentTab.topBarTitle,
-                                            style = MaterialTheme.typography.headlineMedium
-                                        )
-                                    },
-                                    actions = {
-                                        if (currentTab == PrimaryTab.GRAPH) {
-                                            Surface(
-                                                onClick = { overlayRoute = OverlayRoute.TARGET_DESIGNER },
-                                                shape = CircleShape,
-                                                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                                modifier = Modifier.padding(end = 6.dp)
-                                            ) {
-                                                Text(
-                                                    text = "Target",
-                                                    style = MaterialTheme.typography.labelLarge,
-                                                    color = MaterialTheme.colorScheme.onSurface,
-                                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
-                                                )
-                                            }
-                                        }
-                                        FilledTonalIconButton(
-                                            onClick = { overlayRoute = OverlayRoute.SETTINGS },
-                                            modifier = Modifier.padding(end = 10.dp),
-                                            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                                                contentColor = MaterialTheme.colorScheme.onSurface
-                                            )
-                                        ) {
-                                            Icon(Icons.Filled.Settings, contentDescription = "Settings")
-                                        }
-                                    },
-                                    colors = TopAppBarDefaults.topAppBarColors(
-                                        containerColor = MaterialTheme.colorScheme.background
-                                    )
-                                )
-                            }
-                        ) { padding ->
-                            // Full-bleed Box lets content scroll smoothly under the feathered dock with ZERO cutout
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(top = padding.calculateTopPadding())
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .graphicsLayer {
-                                            if (tabIndex != 0 && predictiveBackProgress > 0f) {
-                                                scaleX = backScale
-                                                scaleY = backScale
-                                            }
-                                        }
-                                ) {
-                                    AnimatedContent(
-                                        targetState = currentTab,
-                                        transitionSpec = {
-                                            fadeIn(tween(110)) togetherWith fadeOut(tween(80))
-                                        },
-                                        label = "instant_tab_transition"
-                                    ) { tab ->
-                                        when (tab) {
-                                            PrimaryTab.GRAPH -> GraphScreen(
-                                                curves = curves.toList(),
-                                                enabledSourceIds = settings.enabledSourceIds,
-                                                smoothing = settings.smoothing,
-                                                onSmoothingChange = { updateSettings(settings.copy(smoothing = it)) },
-                                                normalized = settings.normalized,
-                                                onNormalizedChange = { updateSettings(settings.copy(normalized = it)) },
-                                                onCurveChange = ::updateCurve,
-                                                onDelete = ::deleteCurveWithUndo,
-                                                onQuickAddCurve = { addCurve(it, autoLimitVisibleToLastTwo = true) },
-                                                onAddCurve = { overlayRoute = OverlayRoute.ADD_CURVE },
-                                                bottomPadding = unifiedBottomClearance,
-                                                onFabCollapseChange = { isFabCollapsed = it }
-                                            )
-                                            PrimaryTab.DSP -> DspScreen(
-                                                externalToggleTrigger = toggleDspTrigger,
-                                                bottomPadding = unifiedBottomClearance,
-                                                onShowMessage = ::showMessage,
-                                                onFabCollapseChange = { isFabCollapsed = it }
-                                            )
-                                            PrimaryTab.EQ -> EqScreen(
-                                                curves = curves.toList(),
-                                                selectedMeasurementId = selectedEqMeasurementId,
-                                                onSelectMeasurementId = { selectedEqMeasurementId = it },
-                                                selectedTargetId = selectedEqTargetId,
-                                                onSelectTargetId = { selectedEqTargetId = it },
-                                                externalCopyTrigger = copyEqTrigger,
-                                                bottomPadding = unifiedBottomClearance,
-                                                enabledSourceIds = settings.enabledSourceIds,
-                                                onAddCurve = { addCurve(it, autoLimitVisibleToLastTwo = false) },
-                                                onOpenDsp = { tabIndex = 1 },
-                                                onShowMessage = ::showMessage,
-                                                onFabCollapseChange = { isFabCollapsed = it }
-                                            )
-                                        }
-                                    }
-                                }
 
-                                EdgeFeather(top = true, modifier = Modifier.align(Alignment.TopCenter))
-
-                                // Sleek M3 Expressive floating pill toast above the dock
-                                SnackbarHost(
-                                    hostState = snackbarHostState,
-                                    modifier = Modifier
-                                        .align(Alignment.BottomCenter)
-                                        .padding(bottom = unifiedBottomClearance - 10.dp)
-                                ) { data ->
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                        contentColor = MaterialTheme.colorScheme.onSurface,
-                                        tonalElevation = 6.dp,
-                                        shadowElevation = 6.dp,
-                                        modifier = Modifier.padding(horizontal = AppSpacing.xl)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(
-                                                start = 18.dp,
-                                                end = if (data.visuals.actionLabel != null) 8.dp else 18.dp,
-                                                top = 10.dp,
-                                                bottom = 10.dp
-                                            ),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Text(
-                                                text = data.visuals.message,
-                                                style = MaterialTheme.typography.labelLarge
-                                            )
-                                            data.visuals.actionLabel?.let { action ->
-                                                TextButton(
-                                                    onClick = { data.performAction() },
-                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
-                                                ) {
-                                                    Text(action, color = MaterialTheme.colorScheme.primary)
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                // Feathered floating dock mounted at BottomCenter (zero hard cutout!)
-                                FloatingMorphingNavigationDock(
-                                    destinations = listOf(
-                                        MorphNavDestination("graph", "Graph", Icons.Filled.ShowChart),
-                                        MorphNavDestination("dsp", "DSP", Icons.Filled.Tune),
-                                        MorphNavDestination("eq", "EQ", Icons.Filled.Equalizer)
-                                    ),
-                                    selectedIndex = tabIndex,
-                                    onSelectIndex = {
-                                        tabIndex = it
-                                        isFabCollapsed = false
-                                    },
-                                    isFabCollapsed = isFabCollapsed,
-                                    fabLabel = fabLabel,
-                                    fabIcon = fabIcon,
-                                    onFabClick = fabAction,
-                                    modifier = Modifier.align(Alignment.BottomCenter)
-                                )
-                            }
-                        }
+                        OverlayRoute.NONE -> Unit
                     }
                 }
             }
