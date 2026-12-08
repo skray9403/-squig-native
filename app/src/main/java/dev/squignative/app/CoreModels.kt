@@ -107,7 +107,7 @@ data class PeqFilter(
 data class EqConstraints(
     val maxFilters: Int = 10,
     val minFreqHz: Double = 20.0,
-    val maxFreqHz: Double = 20000.0,
+    val maxFreqHz: Double = 8000.0,
     val maxGainDb: Double = 12.0,
     val qScale: Double = 1.0,
     val allowLowShelf: Boolean = true,
@@ -516,7 +516,14 @@ object EqGenerator {
             }
         }
         val targetError = DoubleArray(gridSize) { i ->
-            CurveMath.interpolate(wanted, evalGrid[i]) - CurveMath.interpolate(measured, evalGrid[i])
+            val rawErr = CurveMath.interpolate(wanted, evalGrid[i]) - CurveMath.interpolate(measured, evalGrid[i])
+            val f = evalGrid[i]
+            // Prevent uncorrectable Bluetooth AAC/SBC brick-wall cutoffs (>10 kHz) from hijacking EQ filters
+            when {
+                f > 12000.0 -> rawErr.coerceAtMost(min(maxGain, 6.0))
+                f > 10000.0 -> rawErr.coerceAtMost(maxGain)
+                else -> rawErr
+            }
         }
 
         val placed = mutableListOf<PeqFilter>()
@@ -554,8 +561,8 @@ object EqGenerator {
         fun objective(candidate: PeqFilter? = null, replaceIdx: Int = -1, excludeIdx: Int = -1): Double {
             var sumSq = 0.0
             var wSum = 0.0
+            var maxCombinedBoost = 0.0
             for (i in 0 until gridSize) {
-                if (!inBand[i]) continue
                 var eq = 0.0
                 for (k in placed.indices) {
                     if (k == excludeIdx) continue
@@ -565,6 +572,8 @@ object EqGenerator {
                 if (replaceIdx < 0 && candidate != null) {
                     eq += filterMagnitudeDb(evalGrid[i], candidate)
                 }
+                if (eq > maxCombinedBoost) maxCombinedBoost = eq
+                if (!inBand[i]) continue
                 val r = targetError[i] - eq
                 val w = weights[i]
                 sumSq += w * r * r
@@ -578,7 +587,10 @@ object EqGenerator {
                 }
                 if (replaceIdx < 0 && candidate != null) add(candidate)
             }
-            return rms + complexityPenalty(activeList)
+            // Enforce combined positive boost ceiling so overlapping filters cannot stack past maxGainDb
+            val boostExcess = (maxCombinedBoost - maxGain).coerceAtLeast(0.0)
+            val boostPenalty = boostExcess * boostExcess * 2.5 + boostExcess * 1.5
+            return rms + complexityPenalty(activeList) + boostPenalty
         }
 
         // True lobe half-width Q estimation around grid index peakIdx

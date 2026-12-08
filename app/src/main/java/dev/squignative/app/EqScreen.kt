@@ -192,7 +192,7 @@ fun EqScreen(
     // Collapsible Advanced AutoEQ constraints menu (hidden by default)
     var showAdvancedConstraints by remember { mutableStateOf(false) }
     var maxFilters by remember { mutableFloatStateOf(10f) }
-    var maxFreqHz by remember { mutableFloatStateOf(20000f) }
+    var maxFreqHz by remember { mutableFloatStateOf(8000f) }
     var maxGainDb by remember { mutableFloatStateOf(12f) }
     var qScale by remember { mutableFloatStateOf(1.0f) }
     var allowLowShelf by remember { mutableStateOf(true) }

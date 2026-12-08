@@ -213,4 +213,33 @@ class AudioAuditRegressionTest {
         assertTrue(SquigShareImporter.MAX_AGGREGATE_BYTES >= SquigShareImporter.MAX_RESPONSE_BYTES)
         assertTrue(SquigShareImporter.MAX_CURVES_PER_IMPORT in 8..32)
     }
+
+    @Test
+    fun bluetoothCodecBrickWallRolloffDoesNotStackFiltersOrBlowUpPreamp() {
+        val freqs = (0 until 200).map { i -> 20.0 * Math.exp(i / 199.0 * Math.log(20000.0 / 20.0)) }
+        // Simulate Bluetooth AAC/SBC TWS (like Space Travel 2) with -70 dB brick-wall cutoff above 15 kHz
+        val meas = ResponseCurve(
+            id = "bt-tws", name = "BT TWS", kind = CurveKind.MEASUREMENT,
+            points = freqs.map { f ->
+                val db = when {
+                    f > 15500.0 -> 95.0 - 70.0 * ((f - 15500.0) / 4500.0)
+                    f in 2500.0..4000.0 -> 99.0
+                    else -> 95.0
+                }
+                ResponsePoint(f, db)
+            }
+        )
+        val target = ResponseCurve(
+            id = "harman", name = "Harman", kind = CurveKind.TARGET,
+            points = freqs.map { f ->
+                val db = if (f < 150.0) 5.0 else if (f in 2000.0..4000.0) 8.0 else 0.0
+                ResponsePoint(f, db)
+            }
+        )
+        val defaultRes = EqGenerator.generate(meas, target)
+        assertTrue("Default AutoEQ preamp should stay sane, got ${defaultRes.preampDb}", defaultRes.preampDb >= -13.0)
+
+        val fullBandRes = EqGenerator.generate(meas, target, EqConstraints(maxFreqHz = 20000.0, maxGainDb = 12.0))
+        assertTrue("Even at 20 kHz maxFreq, stacked boost must respect maxGainDb, got preamp ${fullBandRes.preampDb}", fullBandRes.preampDb >= -13.0)
+    }
 }
