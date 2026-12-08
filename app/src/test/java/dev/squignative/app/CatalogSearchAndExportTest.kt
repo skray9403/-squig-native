@@ -31,14 +31,14 @@ class CatalogSearchAndExportTest {
                 frequencyHz = 60.0 * i * i,
                 gainDb = if (i % 2 == 0) 3.5 else -2.5,
                 q = 1.41,
-                type = if (i == 1) FilterType.LS else FilterType.PK
+                type = if (i == 1) FilterType.LSC else FilterType.PK
             )
         }
         val result = PeqResult(
             filters = filters,
             preampDb = -4.0,
-            beforeErrorDb = 3.2,
-            afterErrorDb = 0.6
+            rmsErrorBeforeDb = 3.2,
+            rmsErrorAfterDb = 0.6
         )
 
         val apo = EqExportEngine.toSpaceTravelLinkApo(result)
