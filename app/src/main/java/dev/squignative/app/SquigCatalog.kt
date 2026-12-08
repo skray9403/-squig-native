@@ -246,8 +246,7 @@ object SquigCatalogRepository {
                 if (parsed.isNotEmpty()) {
                     autoEqTreePaths = parsed
                     autoEqTreeFetchedAtMs = System.currentTimeMillis()
-                    SquigLocalRepository.saveCatalogue(context, AUTOEQ_TREE_CACHE_KEY, parsed.joinToString("
-"))
+                    SquigLocalRepository.saveCatalogue(context, AUTOEQ_TREE_CACHE_KEY, parsed.joinToString("\n"))
                     return parsed
                 }
             }

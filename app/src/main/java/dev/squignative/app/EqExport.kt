@@ -157,10 +157,9 @@ object EqExportEngine {
                 EqGenerator.generate(
                     measurement = measurement,
                     target = target,
-                    settings = PeqSettings(
-                        bandCount = 5,
-                        maxGainDb = 12.0,
-                        minGainDb = -12.0
+                    constraints = EqConstraints(
+                        maxFilters = 5,
+                        maxGainDb = 12.0
                     )
                 )
             }.getOrElse {
@@ -201,8 +200,8 @@ object EqExportEngine {
                 bands.forEachIndexed { idx, filter ->
                     val typeCode = when (filter.type) {
                         FilterType.PK -> "PK"
-                        FilterType.LS -> "LSC"
-                        FilterType.HS -> "HSC"
+                        FilterType.LSC -> "LSC"
+                        FilterType.HSC -> "HSC"
                     }
                     val freq = filter.frequencyHz.roundToInt().coerceIn(20, 20_000)
                     val gain = filter.gainDb.coerceIn(-12.0, 12.0)
