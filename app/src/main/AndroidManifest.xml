@@ -11,6 +11,14 @@
         android:name="android.permission.DUMP"
         tools:ignore="ProtectedPermissions" />
 
+    <queries>
+        <package android:name="com.skray9403.spacetravellink" />
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="spacetravellink" android:host="import-eq" />
+        </intent>
+    </queries>
+
     <application
         android:allowBackup="true"
         android:label="Squig Native"

@@ -143,13 +143,28 @@ object SquigCatalogSources {
         SquigCatalogSource("suporsalad", "SupOrSalad", "https://suporsalad.squig.link/", description = "Independent Squiglink instance · IEC 711", rigFamily = RigFamily.IEC_711),
         SquigCatalogSource("super-review-hp", "Super* Review · Headphones", "https://squig.link/", CatalogKind.HEADPHONE, "data_hp/", "data_hp/phone_book.json", "Super* Review headphone measurements · GRAS", rigFamily = RigFamily.GRAS_OE),
         SquigCatalogSource("audio-discourse-hp", "Audio Discourse · Headphones", "https://headphones.audiodiscourse.com/", CatalogKind.HEADPHONE, "data/", "data/phone_book.json", "Community headphone database · GRAS", rigFamily = RigFamily.GRAS_OE),
-        // AutoEq GitHub Headphone & IEM Repositories (RTINGS, oratory1990, Kuulokenurkka, InnerFidelity)
+        // AutoEq GitHub Headphone & IEM Repositories (single case-insensitive tree fetch = 1 API call total)
         SquigCatalogSource("oratory1990-hp", "oratory1990 · Headphones", AUTOEQ_RAW_BASE, CatalogKind.HEADPHONE, cataloguePath = null, description = "520+ over-ear measurements · GRAS 45BC-10", rigFamily = RigFamily.GRAS_OE, rigLabel = "GRAS 45BC-10 (KB5000)", autoEqGitHubPath = "measurements/oratory1990/data/over-ear"),
-        SquigCatalogSource("rtings-5128-hp", "RTINGS · Headphones (5128)", AUTOEQ_RAW_BASE, CatalogKind.HEADPHONE, cataloguePath = null, description = "RTINGS modern headphone tests · B&K Type 5128", rigFamily = RigFamily.BK_5128, rigLabel = "B&K Type 5128-B", autoEqGitHubPath = "measurements/Rtings/data/over-ear/Bruel & Kjaer 5128"),
-        SquigCatalogSource("rtings-hms-hp", "RTINGS · Headphones (HMS II.3)", AUTOEQ_RAW_BASE, CatalogKind.HEADPHONE, cataloguePath = null, description = "RTINGS legacy headphone database · HMS II.3", rigFamily = RigFamily.HMS_II_3, rigLabel = "HEAD HMS II.3", autoEqGitHubPath = "measurements/Rtings/data/over-ear/HMS II.3"),
+        SquigCatalogSource("rtings-5128-hp", "RTINGS · Headphones (5128)", AUTOEQ_RAW_BASE, CatalogKind.HEADPHONE, cataloguePath = null, description = "RTINGS modern headphone tests · B&K Type 5128", rigFamily = RigFamily.BK_5128, rigLabel = "B&K Type 5128-B", autoEqGitHubPath = "measurements/rtings/data/over-ear/Bruel & Kjaer 5128"),
+        SquigCatalogSource("rtings-hms-hp", "RTINGS · Headphones (HMS II.3)", AUTOEQ_RAW_BASE, CatalogKind.HEADPHONE, cataloguePath = null, description = "RTINGS legacy headphone database · HMS II.3", rigFamily = RigFamily.HMS_II_3, rigLabel = "HEAD HMS II.3", autoEqGitHubPath = "measurements/rtings/data/over-ear/HMS II.3"),
+        SquigCatalogSource("rtings-5128-iem", "RTINGS · IEM (5128)", AUTOEQ_RAW_BASE, CatalogKind.IEM, cataloguePath = null, description = "RTINGS modern TWS & IEM tests · B&K Type 5128", rigFamily = RigFamily.BK_5128, rigLabel = "B&K Type 5128-B", autoEqGitHubPath = "measurements/rtings/data/in-ear/Bruel & Kjaer 5128"),
+        SquigCatalogSource("rtings-hms-iem", "RTINGS · IEM (HMS II.3)", AUTOEQ_RAW_BASE, CatalogKind.IEM, cataloguePath = null, description = "RTINGS TWS & IEM database · HMS II.3", rigFamily = RigFamily.HMS_II_3, rigLabel = "HEAD HMS II.3", autoEqGitHubPath = "measurements/rtings/data/in-ear/HMS II.3"),
         SquigCatalogSource("kuulokenurkka-hp", "Kuulokenurkka · Headphones", AUTOEQ_RAW_BASE, CatalogKind.HEADPHONE, cataloguePath = null, description = "260+ over-ear measurements · GRAS", rigFamily = RigFamily.GRAS_OE, rigLabel = "GRAS Over-Ear", autoEqGitHubPath = "measurements/Kuulokenurkka/data/over-ear"),
         SquigCatalogSource("innerfidelity-hp", "InnerFidelity · Headphones", AUTOEQ_RAW_BASE, CatalogKind.HEADPHONE, cataloguePath = null, description = "610+ classic headphone measurements · HMS II.3", rigFamily = RigFamily.HMS_II_3, rigLabel = "HEAD HMS II.3", autoEqGitHubPath = "measurements/Innerfidelity/data/over-ear"),
+        SquigCatalogSource("innerfidelity-iem", "InnerFidelity · IEM", AUTOEQ_RAW_BASE, CatalogKind.IEM, cataloguePath = null, description = "300+ classic IEM measurements · HMS II.3", rigFamily = RigFamily.HMS_II_3, rigLabel = "HEAD HMS II.3", autoEqGitHubPath = "measurements/Innerfidelity/data/in-ear"),
+        SquigCatalogSource("headphone-com-hp", "Headphone.com · Headphones", AUTOEQ_RAW_BASE, CatalogKind.HEADPHONE, cataloguePath = null, description = "225+ over-ear measurements · HMS II.3", rigFamily = RigFamily.HMS_II_3, rigLabel = "HEAD HMS II.3", autoEqGitHubPath = "measurements/Headphone.com Legacy/data/over-ear"),
+        SquigCatalogSource("headphone-com-iem", "Headphone.com · IEM", AUTOEQ_RAW_BASE, CatalogKind.IEM, cataloguePath = null, description = "90+ IEM measurements · HMS II.3", rigFamily = RigFamily.HMS_II_3, rigLabel = "HEAD HMS II.3", autoEqGitHubPath = "measurements/Headphone.com Legacy/data/in-ear"),
+        SquigCatalogSource("filk-hp", "Filk · Headphones", AUTOEQ_RAW_BASE, CatalogKind.HEADPHONE, cataloguePath = null, description = "120+ over-ear measurements · GRAS", rigFamily = RigFamily.GRAS_OE, rigLabel = "GRAS Over-Ear", autoEqGitHubPath = "measurements/Filk/data/over-ear"),
+        SquigCatalogSource("kr0mka-hp", "kr0mka · Headphones", AUTOEQ_RAW_BASE, CatalogKind.HEADPHONE, cataloguePath = null, description = "60+ over-ear measurements · GRAS", rigFamily = RigFamily.GRAS_OE, rigLabel = "GRAS Over-Ear", autoEqGitHubPath = "measurements/kr0mka/data/over-ear"),
         SquigCatalogSource("oratory1990-iem", "oratory1990 · IEM", AUTOEQ_RAW_BASE, CatalogKind.IEM, cataloguePath = null, description = "oratory1990 IEM database · IEC 711", rigFamily = RigFamily.IEC_711, rigLabel = "IEC 60318-4 (711)", autoEqGitHubPath = "measurements/oratory1990/data/in-ear"),
+        SquigCatalogSource("hypethesonics-5128-iem", "HypetheSonics · IEM (5128)", AUTOEQ_RAW_BASE, CatalogKind.IEM, cataloguePath = null, description = "HypetheSonics IEM tests · B&K Type 5128", rigFamily = RigFamily.BK_5128, rigLabel = "B&K Type 5128-B", autoEqGitHubPath = "measurements/HypetheSonics/data/in-ear/Bruel & Kjaer 5128"),
+        SquigCatalogSource("hypethesonics-gras-iem", "HypetheSonics · IEM (GRAS)", AUTOEQ_RAW_BASE, CatalogKind.IEM, cataloguePath = null, description = "150+ IEM measurements · GRAS RA0045", rigFamily = RigFamily.IEC_711, rigLabel = "GRAS RA0045 (711)", autoEqGitHubPath = "measurements/HypetheSonics/data/in-ear/GRAS RA0045"),
+        SquigCatalogSource("tonedeafmonk-iem", "ToneDeafMonk · IEM", AUTOEQ_RAW_BASE, CatalogKind.IEM, cataloguePath = null, description = "430+ IEM measurements · IEC 711", rigFamily = RigFamily.IEC_711, rigLabel = "IEC 60318-4 (711)", autoEqGitHubPath = "measurements/ToneDeafMonk/data/in-ear"),
+        SquigCatalogSource("jaytiss-iem", "Jaytiss · IEM", AUTOEQ_RAW_BASE, CatalogKind.IEM, cataloguePath = null, description = "375+ IEM measurements · IEC 711", rigFamily = RigFamily.IEC_711, rigLabel = "IEC 60318-4 (711)", autoEqGitHubPath = "measurements/Jaytiss/data/in-ear"),
+        SquigCatalogSource("hiendportable-iem", "Hi End Portable · IEM", AUTOEQ_RAW_BASE, CatalogKind.IEM, cataloguePath = null, description = "300+ IEM measurements · IEC 711", rigFamily = RigFamily.IEC_711, rigLabel = "IEC 60318-4 (711)", autoEqGitHubPath = "measurements/Hi End Portable/data/in-ear"),
+        SquigCatalogSource("harpo-iem", "Harpo · IEM", AUTOEQ_RAW_BASE, CatalogKind.IEM, cataloguePath = null, description = "185+ IEM measurements · IEC 711", rigFamily = RigFamily.IEC_711, rigLabel = "IEC 60318-4 (711)", autoEqGitHubPath = "measurements/Harpo/data/in-ear"),
+        SquigCatalogSource("fahryst-iem", "Fahryst · IEM", AUTOEQ_RAW_BASE, CatalogKind.IEM, cataloguePath = null, description = "170+ IEM measurements · IEC 711", rigFamily = RigFamily.IEC_711, rigLabel = "IEC 60318-4 (711)", autoEqGitHubPath = "measurements/Fahryst/data/in-ear"),
+        SquigCatalogSource("dhrme-iem", "DHRME · IEM", AUTOEQ_RAW_BASE, CatalogKind.IEM, cataloguePath = null, description = "95+ IEM & TWS measurements · IEC 711", rigFamily = RigFamily.IEC_711, rigLabel = "IEC 60318-4 (711)", autoEqGitHubPath = "measurements/DHRME/data/in-ear"),
         // External browser-only links
         SquigCatalogSource("crinacle", "Crinacle · In-Ear Fidelity model list", "https://crinacle.com/graphs/iems/", cataloguePath = null, description = "Measurement list is not exposed through the standard Squiglink catalogue format.", rigFamily = RigFamily.IEC_711),
         SquigCatalogSource("crinacle-5128", "Crinacle · 5128 graph tool", "https://graph.hangout.audio/iem/5128/", cataloguePath = null, description = "Crinacle's graph tool using the B&K Type 5128 simulator.", rigFamily = RigFamily.BK_5128),
@@ -208,8 +223,84 @@ object SquigCatalogRepository {
         return files.map { f -> SquigTargetEntry(f.removeSuffix(".csv"), "targets/$f", source.id) }
     }
 
+    private const val AUTOEQ_TREE_URL = "https://api.github.com/repos/jaakkopasanen/AutoEq/git/trees/master?recursive=1"
+    private const val AUTOEQ_TREE_CACHE_KEY = "autoeq-master-tree-v1"
+    private val autoEqTreeLock = Any()
+    @Volatile private var autoEqTreePaths: List<String>? = null
+    @Volatile private var autoEqTreeFetchedAtMs: Long = 0L
+
+    private fun getOrFetchAutoEqTreePaths(context: Context, forceNetwork: Boolean = false): List<String>? {
+        val now = System.currentTimeMillis()
+        val cachedMem = autoEqTreePaths
+        if (!forceNetwork && cachedMem != null && (now - autoEqTreeFetchedAtMs) < 10 * 60_000L) {
+            return cachedMem
+        }
+        synchronized(autoEqTreeLock) {
+            val recheck = autoEqTreePaths
+            if (!forceNetwork && recheck != null && (System.currentTimeMillis() - autoEqTreeFetchedAtMs) < 10 * 60_000L) {
+                return recheck
+            }
+            val raw = fetchText(AUTOEQ_TREE_URL)
+            if (raw != null) {
+                val parsed = parseAutoEqTreeCsvPaths(raw)
+                if (parsed.isNotEmpty()) {
+                    autoEqTreePaths = parsed
+                    autoEqTreeFetchedAtMs = System.currentTimeMillis()
+                    SquigLocalRepository.saveCatalogue(context, AUTOEQ_TREE_CACHE_KEY, parsed.joinToString("
+"))
+                    return parsed
+                }
+            }
+            val diskRaw = SquigLocalRepository.cachedCatalogue(context, AUTOEQ_TREE_CACHE_KEY)
+            if (!diskRaw.isNullOrBlank()) {
+                val diskPaths = diskRaw.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+                if (diskPaths.isNotEmpty()) {
+                    autoEqTreePaths = diskPaths
+                    autoEqTreeFetchedAtMs = System.currentTimeMillis()
+                    return diskPaths
+                }
+            }
+            return autoEqTreePaths
+        }
+    }
+
+    private fun parseAutoEqTreeCsvPaths(treeJson: String): List<String> {
+        val root = runCatching { JSONObject(treeJson) }.getOrNull() ?: return emptyList()
+        val tree = root.optJSONArray("tree") ?: return emptyList()
+        val out = ArrayList<String>(6000)
+        for (i in 0 until tree.length()) {
+            val obj = tree.optJSONObject(i) ?: continue
+            val p = obj.optString("path")
+            if (p.startsWith("measurements/", ignoreCase = true) && p.endsWith(".csv", ignoreCase = true)) {
+                out.add(p)
+            }
+        }
+        return out
+    }
+
     fun refreshCatalogue(context: Context, source: SquigCatalogSource): List<SquigCatalogEntry> {
         if (source.autoEqGitHubPath != null) {
+            val treePaths = getOrFetchAutoEqTreePaths(context, forceNetwork = false)
+            if (!treePaths.isNullOrEmpty()) {
+                val prefix = source.autoEqGitHubPath.trimEnd('/') + "/"
+                val matched = treePaths.mapNotNull { fullPath ->
+                    if (!fullPath.startsWith(prefix, ignoreCase = true)) return@mapNotNull null
+                    val remainder = fullPath.substring(prefix.length)
+                    if (remainder.contains('/')) return@mapNotNull null
+                    val model = remainder.removeSuffix(".csv").removeSuffix(".CSV")
+                    SquigCatalogEntry(brand = "", model = model, fileName = fullPath, sourceId = source.id)
+                }.distinctBy { it.model.lowercase() }
+                    .sortedBy { it.model.lowercase() }
+                if (matched.isNotEmpty()) {
+                    val json = JSONArray().apply {
+                        matched.forEach { e ->
+                            put(JSONObject().put("name", e.fileName.substringAfterLast('/')).put("path", e.fileName))
+                        }
+                    }
+                    SquigLocalRepository.saveCatalogue(context, source.id, json.toString())
+                    return matched
+                }
+            }
             val apiUrl = "https://api.github.com/repos/jaakkopasanen/AutoEq/contents/" + encodePath(source.autoEqGitHubPath)
             val fresh = fetchText(apiUrl)
             if (fresh != null) {
@@ -242,11 +333,13 @@ object SquigCatalogRepository {
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
             val name = obj.optString("name")
-            if (!name.endsWith(".csv", ignoreCase = true)) continue
-            val model = name.removeSuffix(".csv")
-            entries += SquigCatalogEntry(brand = "", model = model, fileName = name, sourceId = source.id)
+            val fullPath = obj.optString("path").ifBlank { name }
+            if (!name.endsWith(".csv", ignoreCase = true) && !fullPath.endsWith(".csv", ignoreCase = true)) continue
+            val leaf = name.ifBlank { fullPath.substringAfterLast('/') }
+            val model = leaf.removeSuffix(".csv").removeSuffix(".CSV")
+            entries += SquigCatalogEntry(brand = "", model = model, fileName = fullPath, sourceId = source.id)
         }
-        return entries.sortedBy { it.model.lowercase() }
+        return entries.distinctBy { it.model.lowercase() }.sortedBy { it.model.lowercase() }
     }
 
     fun loadCachedTargets(context: Context, source: SquigCatalogSource): List<SquigTargetEntry> {
@@ -294,10 +387,11 @@ object SquigCatalogRepository {
 
     fun loadMeasurement(context: Context, source: SquigCatalogSource, entry: SquigCatalogEntry): List<ResponseCurve> {
         if (source.autoEqGitHubPath != null) {
-            val baseName = entry.fileName.removeSuffix(".csv")
+            val baseName = entry.fileName.substringAfterLast('/').removeSuffix(".csv").removeSuffix(".CSV")
             val cached = SquigLocalRepository.readAsset(context, source.id, "measurement", baseName, "S")
             val body = cached ?: run {
-                val url = source.baseUrl.trimEnd('/') + "/" + encodePath(source.autoEqGitHubPath + "/" + entry.fileName)
+                val relPath = if (entry.fileName.contains('/')) entry.fileName else "${source.autoEqGitHubPath}/${entry.fileName}"
+                val url = source.baseUrl.trimEnd('/') + "/" + encodePath(relPath)
                 val text = fetchText(url) ?: throw IllegalStateException("Could not download ${entry.model} from ${source.name}.")
                 if (ResponseParser.parse(text).size < 2) throw IllegalStateException("Invalid CSV for ${entry.model}.")
                 SquigLocalRepository.saveAsset(context, source.id, "measurement", entry.brand, entry.model, baseName, "S", text)
@@ -404,7 +498,12 @@ object SquigCatalogRepository {
     }
 
     fun isMeasurementDownloaded(context: Context, source: SquigCatalogSource, entry: SquigCatalogEntry): Boolean {
-        val baseName = entry.fileName.removeSuffix(".txt")
+        val baseName = entry.fileName
+            .substringAfterLast('/')
+            .removeSuffix(".txt")
+            .removeSuffix(".TXT")
+            .removeSuffix(".csv")
+            .removeSuffix(".CSV")
         return SquigLocalRepository.hasAsset(context, source.id, "measurement", baseName, "L") ||
             SquigLocalRepository.hasAsset(context, source.id, "measurement", baseName, "R") ||
             SquigLocalRepository.hasAsset(context, source.id, "measurement", baseName, "S")
@@ -459,18 +558,18 @@ object SquigCatalogRepository {
         }
 
         // 2. If user typed a device query (or we want sample reference devices), search rig-matched catalogues
-        val tokens = query.trim().lowercase().split(" ").filter { it.isNotBlank() }
-        for (src in sources.take(4)) {
+        val hasQuery = CatalogSearchMatcher.tokenize(query).isNotEmpty()
+        for (src in sources.take(6)) {
             val cat = runCatching {
                 loadCachedCatalogue(context, src).ifEmpty { refreshCatalogue(context, src) }
             }.getOrDefault(emptyList())
-            val filtered = if (tokens.isEmpty()) {
+            val filtered = if (!hasQuery) {
                 cat.take(6)
             } else {
-                cat.filter { entry ->
-                    val hay = "${entry.brand} ${entry.model}".lowercase()
-                    tokens.all { tok -> hay.contains(tok) }
-                }.take(8)
+                cat.mapNotNull { entry ->
+                    val score = CatalogSearchMatcher.scoreMatch(query, "${entry.brand} ${entry.model}")
+                    if (score != null) score to entry else null
+                }.sortedBy { it.first }.take(8).map { it.second }
             }
             for (e in filtered) {
                 val label = "${e.brand} ${e.model}".trim()
@@ -642,11 +741,111 @@ private data class IndexedTarget(
     val searchKey: String
 )
 
-private fun normalizeSearchText(raw: String): String =
-    raw.lowercase().replace(Regex("[^a-z0-9]+"), " ").trim()
+object CatalogSearchMatcher {
+    private val nonAlnum = Regex("[^a-z0-9]+")
+    private val alphaNumBoundary = Regex("(?<=[a-z])(?=[0-9])|(?<=[0-9])(?=[a-z])")
 
-private fun matchesTokens(haystack: String, tokens: List<String>): Boolean =
-    tokens.all { token -> haystack.contains(token) }
+    fun normalize(raw: String): String =
+        raw.lowercase().replace(nonAlnum, " ").trim()
+
+    /**
+     * Splits on non-alphanumeric separators AND letter<->digit boundaries so queries like
+     * `bt520`, `520bt`, `hd650`, `wh1000xm5`, or `space2` match regardless of spacing or order.
+     */
+    fun tokenize(raw: String): List<String> {
+        val norm = normalize(raw)
+        if (norm.isEmpty()) return emptyList()
+        return norm.split(" ")
+            .flatMap { part -> part.split(alphaNumBoundary) }
+            .filter { it.isNotEmpty() }
+    }
+
+    /**
+     * Returns a relevance score (lower is better), or null if the target does not match.
+     * Supports case-insensitivity, letter/number boundary splits, out-of-order tokens,
+     * prefix/substring matches, and 1-edit Damerau-Levenshtein typo tolerance for tokens >= 4 chars.
+     */
+    fun scoreMatch(queryRaw: String, targetRaw: String): Int? {
+        val qTokens = tokenize(queryRaw)
+        if (qTokens.isEmpty()) return 0
+        val tNorm = normalize(targetRaw)
+        val tTokens = tokenize(targetRaw)
+        if (tTokens.isEmpty()) return null
+        val qNorm = normalize(queryRaw)
+        val tCompact = tNorm.replace(" ", "")
+        val qCompact = qNorm.replace(" ", "")
+
+        var tokenCost = 0
+        for (qt in qTokens) {
+            val best = bestTokenCost(qt, tTokens, tNorm) ?: return null
+            tokenCost += best
+        }
+
+        val bonus = when {
+            tNorm == qNorm || tCompact == qCompact -> 0
+            tNorm.startsWith(qNorm) || tCompact.startsWith(qCompact) -> 10
+            tNorm.contains(qNorm) || tCompact.contains(qCompact) -> 20
+            else -> 40
+        }
+        return bonus + tokenCost
+    }
+
+    private fun bestTokenCost(qt: String, tTokens: List<String>, tNorm: String): Int? {
+        var best: Int? = null
+        for (tt in tTokens) {
+            if (tt == qt) return 0
+            if (tt.startsWith(qt)) {
+                if (best == null || 1 < best) best = 1
+            } else if (tt.contains(qt)) {
+                if (best == null || 2 < best) best = 2
+            } else if (qt.length >= 4 && kotlin.math.abs(tt.length - qt.length) <= 1 && isWithinOneEdit(qt, tt)) {
+                if (best == null || 5 < best) best = 5
+            }
+        }
+        if (best == null && qt.length >= 2 && tNorm.contains(qt)) {
+            best = 3
+        }
+        return best
+    }
+
+    private fun isWithinOneEdit(a: String, b: String): Boolean {
+        if (a == b) return true
+        val la = a.length
+        val lb = b.length
+        if (kotlin.math.abs(la - lb) > 1) return false
+        if (la == lb) {
+            var diff1 = -1
+            var diff2 = -1
+            for (i in 0 until la) {
+                if (a[i] != b[i]) {
+                    if (diff1 == -1) diff1 = i
+                    else if (diff2 == -1) diff2 = i
+                    else return false
+                }
+            }
+            if (diff2 == -1) return true // 1 substitution
+            return diff2 == diff1 + 1 && a[diff1] == b[diff2] && a[diff2] == b[diff1] // adjacent transposition
+        }
+        val shorter = if (la < lb) a else b
+        val longer = if (la < lb) b else a
+        var i = 0
+        var j = 0
+        var skipped = false
+        while (i < shorter.length && j < longer.length) {
+            if (shorter[i] == longer[j]) {
+                i++
+                j++
+            } else {
+                if (skipped) return false
+                skipped = true
+                j++
+            }
+        }
+        return true
+    }
+}
+
+private fun normalizeSearchText(raw: String): String = CatalogSearchMatcher.normalize(raw)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -762,39 +961,48 @@ fun SquigCatalogScreen(
     }
 
     val queryTokens = remember(search) {
-        normalizeSearchText(search).split(" ").filter { it.isNotBlank() }
+        CatalogSearchMatcher.tokenize(search)
     }
 
-    val filteredMeasurements = remember(indexedMeasurements, queryTokens) {
+    val filteredMeasurements = remember(indexedMeasurements, search, queryTokens) {
         if (queryTokens.isEmpty()) {
             indexedMeasurements.take(250)
         } else {
-            val firstToken = queryTokens.first()
             indexedMeasurements
                 .asSequence()
-                .filter { matchesTokens(it.searchKey, queryTokens) }
+                .mapNotNull { item ->
+                    val modelScore = CatalogSearchMatcher.scoreMatch(search, "${item.entry.brand} ${item.entry.model}")
+                    val fullScore = modelScore ?: CatalogSearchMatcher.scoreMatch(search, item.searchKey)?.plus(15)
+                    if (fullScore != null) fullScore to item else null
+                }
                 .sortedWith(
-                    compareBy<IndexedMeasurement> { it.priority }
-                        .thenBy { if (it.searchKey.startsWith(firstToken)) 0 else 1 }
-                        .thenBy { it.entry.brand.lowercase() }
-                        .thenBy { it.entry.model.lowercase() }
+                    compareBy<Pair<Int, IndexedMeasurement>> { it.first }
+                        .thenBy { it.second.priority }
+                        .thenBy { it.second.entry.brand.lowercase() }
+                        .thenBy { it.second.entry.model.lowercase() }
                 )
                 .take(250)
+                .map { it.second }
                 .toList()
         }
     }
 
-    val filteredTargets = remember(indexedTargets, queryTokens) {
+    val filteredTargets = remember(indexedTargets, search, queryTokens) {
         if (queryTokens.isEmpty()) {
             indexedTargets
         } else {
             indexedTargets
                 .asSequence()
-                .filter { matchesTokens(it.searchKey, queryTokens) }
+                .mapNotNull { item ->
+                    val score = CatalogSearchMatcher.scoreMatch(search, item.searchKey)
+                    if (score != null) score to item else null
+                }
                 .sortedWith(
-                    compareBy<IndexedTarget> { it.priority }
-                        .thenBy { it.entry.name.lowercase() }
+                    compareBy<Pair<Int, IndexedTarget>> { it.first }
+                        .thenBy { it.second.priority }
+                        .thenBy { it.second.entry.name.lowercase() }
                 )
+                .map { it.second }
                 .toList()
         }
     }

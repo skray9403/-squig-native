@@ -226,8 +226,7 @@ fun GraphScreen(
                 onlineResults = emptyList()
                 return@LaunchedEffect
             }
-            val tokens = graphSearch.lowercase().replace(Regex("[^a-z0-9]+"), " ").trim().split(" ").filter { it.isNotBlank() }
-            if (tokens.isEmpty()) return@LaunchedEffect
+            if (CatalogSearchMatcher.tokenize(graphSearch).isEmpty()) return@LaunchedEffect
             onlineLoading = true
             val sources = enabledSourceIds.mapNotNull { SquigCatalogSources.byId(it) }.filter { it.canBrowse }
             onlineResults = withContext(Dispatchers.IO) {
@@ -238,15 +237,19 @@ fun GraphScreen(
                                 runCatching { SquigCatalogRepository.refreshCatalogue(context, src) }.getOrDefault(emptyList())
                             }
                             list.asSequence()
-                                .filter { e ->
-                                    val hay = "${e.brand} ${e.model}".lowercase().replace(Regex("[^a-z0-9]+"), " ")
-                                    tokens.all { hay.contains(it) }
+                                .mapNotNull { e ->
+                                    val score = CatalogSearchMatcher.scoreMatch(graphSearch, "${e.brand} ${e.model}")
+                                        ?: CatalogSearchMatcher.scoreMatch(graphSearch, "${e.brand} ${e.model} ${src.name}")?.plus(15)
+                                    if (score != null) Triple(score, prio, src to e) else null
                                 }
+                                .sortedBy { it.first }
                                 .take(8)
-                                .map { prio to (src to it) }
                                 .toList()
                         }
-                    }.awaitAll().flatten().sortedBy { it.first }.map { it.second }.take(20)
+                    }.awaitAll().flatten()
+                        .sortedWith(compareBy<Triple<Int, Int, Pair<SquigCatalogSource, SquigCatalogEntry>>> { it.first }.thenBy { it.second })
+                        .map { it.third }
+                        .take(20)
                 }
             }
             onlineLoading = false

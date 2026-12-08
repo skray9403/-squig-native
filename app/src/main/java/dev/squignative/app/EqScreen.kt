@@ -1317,6 +1317,55 @@ fun EqScreen(
                 }
 
                 Text(
+                    text = "Push to Bluetooth hardware",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+                Surface(
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text(
+                                text = "Space Travel Link (Moondrop & JBL)",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            Text(
+                                text = "One-tap hardware EQ write for MOONDROP Space Travel 2 (GAIA SPP) and JBL Tune 520BT (Harman P3 BLE). Auto-fits 5 hardware bands.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                val apo = EqExportEngine.toSpaceTravelLinkApo(result, sourceCurve, targetCurve)
+                                val launched = SpaceTravelLinkBridge.launchPushEq(context, apo, autoApply = true)
+                                if (!launched) {
+                                    SpaceTravelLinkBridge.launchShareFallback(context, apo)
+                                }
+                            },
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
+                        ) {
+                            Text("Push EQ", style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
+
+                Text(
                     text = "Direct file import (.txt)",
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,

@@ -1,9 +1,13 @@
 package dev.squignative.app
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.ln
+import kotlin.math.roundToInt
 
 enum class EqExportTarget(
     val title: String,
@@ -38,6 +42,63 @@ data class FixedEqBand(
     val gainDb: Double
 )
 
+object SpaceTravelLinkBridge {
+    const val PACKAGE_NAME = "com.skray9403.spacetravellink"
+    const val SCHEME = "spacetravellink"
+    const val HOST = "import-eq"
+
+    fun isInstalled(context: Context): Boolean = runCatching {
+        context.packageManager.getPackageInfo(PACKAGE_NAME, 0)
+        true
+    }.getOrDefault(false)
+
+    fun launchPushEq(
+        context: Context,
+        apoText: String,
+        autoApply: Boolean = true
+    ): Boolean {
+        val uri = Uri.Builder()
+            .scheme(SCHEME)
+            .authority(HOST)
+            .appendQueryParameter("apo", apoText)
+            .appendQueryParameter("apply", autoApply.toString())
+            .build()
+        val deepLinkIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+            setPackage(PACKAGE_NAME)
+            putExtra(Intent.EXTRA_TEXT, apoText)
+            putExtra("auto_apply", autoApply)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val launched = runCatching {
+            context.startActivity(deepLinkIntent)
+            true
+        }.getOrDefault(false)
+        if (launched) return true
+
+        val genericIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+            putExtra(Intent.EXTRA_TEXT, apoText)
+            putExtra("auto_apply", autoApply)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching {
+            context.startActivity(genericIntent)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun launchShareFallback(context: Context, apoText: String) {
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, apoText)
+            putExtra(Intent.EXTRA_SUBJECT, "Squig Native Hardware PEQ")
+        }
+        val chooser = Intent.createChooser(sendIntent, "Send EQ to companion app").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(chooser) }
+    }
+}
+
 object EqExportEngine {
     private val jblFrequencies = listOf(32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000)
     private val roseLinkReferenceFrequencies = listOf(31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000)
@@ -70,6 +131,96 @@ object EqExportEngine {
                 "JBL Headphones app · Tune 520BT"
             )
         }
+    }
+
+    /**
+     * Formats an EqualizerAPO payload tailored for Space Travel Link (`spacetravellink://import-eq`),
+     * which parses up to 5 hardware PEQ bands and writes directly to MOONDROP Space Travel 2 (GAIA v3 SPP)
+     * or JBL Tune 520BT (Harman Protocol 3 BLE GATT).
+     *
+     * When the current EQ has >5 bands and measurement/target curves are available, automatically refits
+     * a dedicated 5-band PEQ instead of truncating filters 6..N.
+     */
+    fun toSpaceTravelLinkApo(
+        result: PeqResult,
+        measurement: ResponseCurve? = null,
+        target: ResponseCurve? = null
+    ): String {
+        val fiveBandResult = if (result.filters.size <= 5) {
+            result
+        } else if (measurement != null && target != null &&
+            measurement.id != target.id &&
+            measurement.points.size >= 2 &&
+            target.points.size >= 2
+        ) {
+            runCatching {
+                EqGenerator.generate(
+                    measurement = measurement,
+                    target = target,
+                    settings = PeqSettings(
+                        bandCount = 5,
+                        maxGainDb = 12.0,
+                        minGainDb = -12.0
+                    )
+                )
+            }.getOrElse {
+                val top5 = result.filters
+                    .sortedByDescending { abs(it.gainDb) }
+                    .take(5)
+                    .sortedBy { it.frequencyHz }
+                val peak = EqGenerator.computePeakPositiveBoostDb(top5)
+                result.copy(
+                    filters = top5,
+                    preampDb = if (peak > 0.0) -(peak + 0.2) else 0.0
+                )
+            }
+        } else {
+            val top5 = result.filters
+                .sortedByDescending { abs(it.gainDb) }
+                .take(5)
+                .sortedBy { it.frequencyHz }
+            val peak = EqGenerator.computePeakPositiveBoostDb(top5)
+            result.copy(
+                filters = top5,
+                preampDb = if (peak > 0.0) -(peak + 0.2) else 0.0
+            )
+        }
+
+        val bands = fiveBandResult.filters
+            .take(5)
+            .sortedBy { it.frequencyHz }
+        val peakBoost = EqGenerator.computePeakPositiveBoostDb(bands)
+        val safePreamp = if (peakBoost > 0.0) -(peakBoost + 0.2) else 0.0
+        val preamp = minOf(fiveBandResult.preampDb, safePreamp).coerceIn(-24.0, 0.0)
+
+        return buildString {
+            appendLine(String.format(Locale.US, "Preamp: %.1f dB", preamp))
+            if (bands.isEmpty()) {
+                appendLine("Filter 1: ON PK Fc 1000 Hz Gain 0.0 dB Q 0.707")
+            } else {
+                bands.forEachIndexed { idx, filter ->
+                    val typeCode = when (filter.type) {
+                        FilterType.PK -> "PK"
+                        FilterType.LS -> "LSC"
+                        FilterType.HS -> "HSC"
+                    }
+                    val freq = filter.frequencyHz.roundToInt().coerceIn(20, 20_000)
+                    val gain = filter.gainDb.coerceIn(-12.0, 12.0)
+                    val q = filter.q.coerceIn(0.1, 12.0)
+                    appendLine(
+                        String.format(
+                            Locale.US,
+                            "Filter %d: ON %s Fc %d Hz Gain %.1f dB Q %.3f",
+                            idx + 1,
+                            typeCode,
+                            freq,
+                            gain,
+                            q
+                        )
+                    )
+                }
+            }
+        }.trimEnd()
     }
 
     /**
